@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - "scripts/package_testnet.py"
+      - "scripts/testnet-package-README.md.in"
       - "scripts/test_package_reproducibility.py"
       - ".github/workflows/e2-deterministic-package-metadata.yml"
   push:
@@ -19,6 +20,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

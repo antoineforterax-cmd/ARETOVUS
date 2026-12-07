@@ -8,6 +8,7 @@ on:
       - "Cargo.lock"
       - "crates/**"
       - "scripts/package_testnet.py"
+      - "scripts/testnet-package-README.md.in"
       - "scripts/testnet_lock_smoke.py"
       - "scripts/two_pc_preflight.ps1"
       - "scripts/testnet_two_node_package_smoke.py"
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - "scripts/package_testnet.py"
+      - "scripts/testnet-package-README.md.in"
       - "scripts/testnet_lock_smoke.py"
       - "scripts/two_pc_preflight.ps1"
       - "scripts/testnet_two_node_package_smoke.py"
@@ -40,6 +42,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - name: Installer Rust 1.99.1
         run: rustup toolchain install 1.99.1 --profile minimal
       - name: Installer Python
@@ -60,7 +65,7 @@ jobs:
           if (-not $archive) { throw 'Missing Windows archive' }
           $target = Join-Path $env:RUNNER_TEMP 'aretovus-two-pc-package-check'
           Expand-Archive -LiteralPath $archive.FullName -DestinationPath $target
-          $sourceRevision = ($env:GITHUB_SHA).Substring(0, 12)
+          $sourceRevision = (git rev-parse HEAD).Substring(0, 12)
           & (Join-Path (Get-Location) 'scripts/two_pc_preflight.ps1') -PackageRoot $target -ExpectedRevision $sourceRevision -Offline
       - name: Exercicer deux noeuds Windows extraits et leur redemarrage
         if: runner.os == 'Windows'
