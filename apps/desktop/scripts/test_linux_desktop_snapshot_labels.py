@@ -1,6 +1,7 @@
 """Regression tests for GI interface dispatch in the Linux desktop lab."""
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import test_linux_desktop_snapshot as snapshot
 
@@ -52,6 +53,36 @@ class HashLabelTests(unittest.TestCase):
                       expected[:32] + " " + expected[32:], expected.upper()):
             with self.subTest(label=label):
                 self.assertFalse(snapshot.is_exact_hash(label, expected))
+
+
+class SearchResultTests(unittest.TestCase):
+    @staticmethod
+    def node(role, name="", children=()):
+        element = Mock()
+        element.get_role.return_value = role
+        element.get_name.return_value = name
+        element.get_text_iface.return_value = None
+        element.get_child_count.return_value = len(children)
+        element.get_child_at_index.side_effect = children.__getitem__
+        element.get_state_set.return_value.contains.return_value = False
+        return element
+
+    def test_hash_and_search_marker_must_be_in_the_same_table_row(self):
+        roles = snapshot.Atspi.Role
+        expected = "0123456789abcdef" * 4
+        hash_cell = self.node(roles.TABLE_CELL, expected)
+        marker = self.node(roles.TABLE_CELL, "1 · Recherché")
+        matched = self.node(roles.TABLE_ROW, children=(marker, hash_cell))
+        unmarked = self.node(roles.TABLE_ROW, children=(hash_cell,))
+        wrong_row = self.node(roles.TABLE_ROW, children=(marker,))
+        for table, should_match in (
+            (self.node(roles.TABLE, children=(matched,)), True),
+            (self.node(roles.TABLE, children=(unmarked, wrong_row)), False),
+            (matched, False),
+        ):
+            with self.subTest(should_match=should_match):
+                self.assertEqual(snapshot.shows_search_result(table, time.monotonic() + 1, expected),
+                                 should_match)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ MISSING = "Dossier introuvable ou inaccessible"
 VALIDATED = "Snapshot local validé"
 HASH_FIELD = "Hash du bloc"
 SEARCH_HASH = "Chercher par hash"
-FOUND = "Bloc 1 trouvé dans le snapshot."
+SEARCHED = "Recherché"
 INPUT_ROLES = {Atspi.Role.ENTRY, Atspi.Role.TEXT}
 
 
@@ -190,11 +190,16 @@ def shows_hash(root, deadline, expected_hash):
     return any(is_exact_hash(label, expected_hash) for label in read_only_labels(root, deadline))
 
 
-def shows_hash_in_table(root, deadline, expected_hash):
-    return any(
-        element.get_role() == Atspi.Role.TABLE and shows_hash(element, deadline, expected_hash)
-        for element in descendants(root, deadline)
-    )
+def shows_search_result(root, deadline, expected_hash):
+    for table in descendants(root, deadline):
+        if table.get_role() != Atspi.Role.TABLE:
+            continue
+        for row in descendants(table, deadline):
+            if (row.get_role() == Atspi.Role.TABLE_ROW
+                    and shows(row, deadline, SEARCHED)
+                    and shows_hash(row, deadline, expected_hash)):
+                return True
+    return False
 
 
 def snapshot_diagnostics(desktop, expected_hash):
@@ -213,7 +218,7 @@ def snapshot_diagnostics(desktop, expected_hash):
         "Nœud indisponible": "node unavailable",
         VALIDATED: "snapshot accepted",
         HASH_FIELD: "explorer hash field",
-        FOUND: "explorer result shown",
+        SEARCHED: "matched row marker shown",
     }
     observed = set()
     for label in read_only_labels(document, deadline):
@@ -286,19 +291,20 @@ def exercise_snapshot(package):
 
                 desktop.type_text(DATA_FIELD, str(snapshot))
                 desktop.submit(CONNECT)
-                # Allow the 30-second native deadline to report a concrete
-                # result before treating the UI as stuck.
-                desktop.wait("native verification of the disposable snapshot",
-                             lambda root, deadline: shows(root, deadline, VALIDATED), seconds=40)
-                print("Verified the desktop accepted the disposable snapshot", flush=True)
+                # The verified tip and the editable explorer form depend on
+                # a successful native response. WebKit's accessibility tree
+                # can expose both without returning the live announcement.
                 desktop.wait("exact native tip in the read-only dashboard",
-                             lambda root, deadline: shows_hash(root, deadline, expected_hash))
+                             lambda root, deadline: shows_hash(root, deadline, expected_hash),
+                             seconds=40)
+                desktop.control(HASH_FIELD, INPUT_ROLES, Atspi.StateType.EDITABLE)
+                print("Verified the desktop displayed the exact native tip and enabled search", flush=True)
 
                 desktop.type_text(HASH_FIELD, expected_hash)
                 desktop.submit(SEARCH_HASH)
-                desktop.wait("explorer result from the native companion", lambda root, deadline: (
-                    shows(root, deadline, FOUND) and shows_hash_in_table(root, deadline, expected_hash)
-                ))
+                desktop.wait("exact native hash in the marked search-result row",
+                             lambda root, deadline: shows_search_result(root, deadline, expected_hash),
+                             seconds=40)
                 if not visible_windows(process.pid):
                     raise RuntimeError("The extracted desktop window disappeared during the UI exercise")
                 print("Verified WebKit rejected a missing directory, displayed the native tip and found its block by hash")
