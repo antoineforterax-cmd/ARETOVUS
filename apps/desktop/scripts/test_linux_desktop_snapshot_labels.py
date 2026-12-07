@@ -43,5 +43,16 @@ class LabelTests(unittest.TestCase):
             read.assert_not_called()
 
 
+class HashLabelTests(unittest.TestCase):
+    def test_requires_the_complete_hash_in_a_single_label(self):
+        expected = "0123456789abcdef" * 4
+        self.assertTrue(snapshot.is_exact_hash(expected, expected))
+        self.assertTrue(snapshot.is_exact_hash(expected[:32] + "\n" + expected[32:], expected))
+        for label in (expected[:32], expected[32:], expected + "0", "tip: " + expected,
+                      expected[:32] + " " + expected[32:], expected.upper()):
+            with self.subTest(label=label):
+                self.assertFalse(snapshot.is_exact_hash(label, expected))
+
+
 if __name__ == "__main__":
     unittest.main()

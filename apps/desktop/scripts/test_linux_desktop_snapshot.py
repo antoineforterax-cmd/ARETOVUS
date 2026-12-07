@@ -87,19 +87,24 @@ def web_document(pid, deadline):
     return None
 
 
-def labels(element):
-    name = element.get_name()
-    if name:
-        yield name
+def accessible_text(element):
     text = element.get_text_iface()
     if text is not None:
         # GI can return an Accessible implementing Text. Dispatch explicitly to
         # the interface: Accessible.get_text() is a different, zero-arg method.
         length = Atspi.Text.get_character_count(text)
         if 0 < length <= 1024:
-            value = Atspi.Text.get_text(text, 0, length)
-            if value:
-                yield value
+            return Atspi.Text.get_text(text, 0, length)
+    return None
+
+
+def labels(element):
+    name = element.get_name()
+    if name:
+        yield name
+    value = accessible_text(element)
+    if value:
+        yield value
 
 
 class Desktop:
@@ -125,12 +130,17 @@ class Desktop:
             time.sleep(0.2)
         raise TimeoutError(f"Timed out waiting for {description}") from last_error
 
-    def control(self, name, roles, required_state):
-        return self.wait(name, lambda root, deadline: next((
-            element for element in descendants(root, deadline)
-            if element.get_role() in roles and element.get_name() == name
-            and element.get_state_set().contains(required_state)
-        ), None))
+    def control(self, name, roles, required_state, *, value=None):
+        def find(root, deadline):
+            for element in descendants(root, deadline):
+                if (element.get_role() in roles and element.get_name() == name
+                        and element.get_state_set().contains(required_state)
+                        and (value is None or accessible_text(element) == value)):
+                    return element
+            return None
+
+        description = name if value is None else f"{name} to contain the exact typed value"
+        return self.wait(description, find)
 
     def xdotool(self, *arguments):
         return subprocess.run(
@@ -147,8 +157,9 @@ class Desktop:
         self.control(name, INPUT_ROLES, Atspi.StateType.FOCUSED)
         if self.xdotool("getwindowfocus") != self.window:
             raise RuntimeError("The verified ARETOVUS window lost keyboard focus")
-        self.xdotool("key", "--clearmodifiers", "ctrl+a")
-        self.xdotool("type", "--clearmodifiers", "--delay", "1", "--", value)
+        self.xdotool("key", "--clearmodifiers", "ctrl+a", "BackSpace")
+        self.xdotool("type", "--clearmodifiers", "--", value)
+        self.control(name, INPUT_ROLES, Atspi.StateType.FOCUSED, value=value)
 
     def click(self, name):
         button = self.control(name, {Atspi.Role.PUSH_BUTTON}, Atspi.StateType.SENSITIVE)
@@ -162,18 +173,29 @@ class Desktop:
         raise RuntimeError(f"Could not activate {name} in the WebKit UI")
 
 
-def shows(root, deadline, text, *, exact=False):
+def read_only_labels(root, deadline):
     for element in descendants(root, deadline):
-        if element.get_state_set().contains(Atspi.StateType.EDITABLE):
-            continue
-        if any(text == label.strip() if exact else text in label for label in labels(element)):
-            return True
-    return False
+        if not element.get_state_set().contains(Atspi.StateType.EDITABLE):
+            yield from labels(element)
+
+
+def shows(root, deadline, text):
+    return any(text in label for label in read_only_labels(root, deadline))
+
+
+def is_exact_hash(label, expected_hash):
+    # WebKit can break long text across lines. Only accept the complete hash
+    # within one accessible label, without borrowing text from a sibling.
+    return "".join(label.strip().splitlines()) == expected_hash
+
+
+def shows_hash(root, deadline, expected_hash):
+    return any(is_exact_hash(label, expected_hash) for label in read_only_labels(root, deadline))
 
 
 def shows_hash_in_table(root, deadline, expected_hash):
     return any(
-        element.get_role() == Atspi.Role.TABLE and shows(element, deadline, expected_hash, exact=True)
+        element.get_role() == Atspi.Role.TABLE and shows_hash(element, deadline, expected_hash)
         for element in descendants(root, deadline)
     )
 
@@ -239,9 +261,11 @@ def exercise_snapshot(package):
 
                 desktop.type_text(DATA_FIELD, str(snapshot))
                 desktop.click(CONNECT)
-                desktop.wait("validated snapshot and its native tip", lambda root, deadline: (
-                    shows(root, deadline, VALIDATED) and shows(root, deadline, expected_hash, exact=True)
-                ))
+                desktop.wait("native verification of the disposable snapshot",
+                             lambda root, deadline: shows(root, deadline, VALIDATED))
+                print("Verified the desktop accepted the disposable snapshot", flush=True)
+                desktop.wait("exact native tip in the read-only dashboard",
+                             lambda root, deadline: shows_hash(root, deadline, expected_hash))
 
                 desktop.type_text(HASH_FIELD, expected_hash)
                 desktop.click(SEARCH_HASH)
