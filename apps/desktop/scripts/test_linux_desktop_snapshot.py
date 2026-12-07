@@ -113,8 +113,8 @@ class Desktop:
         self.window = window
         self.environment = environment
 
-    def wait(self, description, query):
-        deadline = time.monotonic() + 25
+    def wait(self, description, query, *, seconds=25):
+        deadline = time.monotonic() + seconds
         last_error = None
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
@@ -161,16 +161,13 @@ class Desktop:
         self.xdotool("type", "--clearmodifiers", "--", value)
         self.control(name, INPUT_ROLES, Atspi.StateType.FOCUSED, value=value)
 
-    def click(self, name):
-        button = self.control(name, {Atspi.Role.PUSH_BUTTON}, Atspi.StateType.SENSITIVE)
-        actions = button.get_action_iface()
-        if actions is not None:
-            for index in range(actions.get_n_actions()):
-                action = actions.get_action_name(index)
-                if action and action.lower() in {"click", "press", "activate"}:
-                    if actions.do_action(index):
-                        return
-        raise RuntimeError(f"Could not activate {name} in the WebKit UI")
+    def submit(self, button_name):
+        self.control(button_name, {Atspi.Role.PUSH_BUTTON}, Atspi.StateType.SENSITIVE)
+        if self.xdotool("getwindowfocus") != self.window:
+            raise RuntimeError("The verified ARETOVUS window lost keyboard focus before submit")
+        # Use the focused form's real keyboard submit event. An accepted
+        # accessibility action does not confirm that its click reached React.
+        self.xdotool("key", "--clearmodifiers", "Return")
 
 
 def read_only_labels(root, deadline):
@@ -198,6 +195,32 @@ def shows_hash_in_table(root, deadline, expected_hash):
         element.get_role() == Atspi.Role.TABLE and shows_hash(element, deadline, expected_hash)
         for element in descendants(root, deadline)
     )
+
+
+def snapshot_diagnostics(desktop, expected_hash):
+    deadline = time.monotonic() + 3
+    document = web_document(desktop.process.pid, deadline)
+    if document is None:
+        return "WebKit accessibility document unavailable"
+    indicators = {
+        MISSING: "missing snapshot",
+        "Lecture locale en cours": "verification pending",
+        "La vérification prend trop de temps": "native timeout",
+        "Une lecture est déjà en cours": "bridge busy",
+        "La vérification locale ne peut pas démarrer": "bridge unavailable",
+        "Le snapshot ne peut pas être validé": "snapshot rejected",
+        "Lecture impossible": "invalid bridge response",
+        "Nœud indisponible": "node unavailable",
+        VALIDATED: "snapshot accepted",
+        HASH_FIELD: "explorer hash field",
+        FOUND: "explorer result shown",
+    }
+    observed = set()
+    for label in read_only_labels(document, deadline):
+        observed.update(outcome for marker, outcome in indicators.items() if marker in label)
+        if is_exact_hash(label, expected_hash):
+            observed.add("exact native tip shown")
+    return ", ".join(sorted(observed)) or "no known snapshot state visible"
 
 
 def mine_snapshot(package, snapshot, environment):
@@ -249,6 +272,7 @@ def exercise_snapshot(package):
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=diagnostic,
                 start_new_session=True,
             )
+            desktop = None
             try:
                 verify_window(process)
                 windows = visible_windows(process.pid)
@@ -256,19 +280,22 @@ def exercise_snapshot(package):
                     raise RuntimeError("Expected one visible window from the extracted desktop process")
                 desktop = Desktop(process, windows.pop(), environment)
                 desktop.type_text(DATA_FIELD, str(work / "missing snapshot"))
-                desktop.click(CONNECT)
+                desktop.submit(CONNECT)
                 desktop.wait("native rejection of a missing path", lambda root, deadline: shows(root, deadline, MISSING))
+                print("Verified the desktop rejected a missing directory", flush=True)
 
                 desktop.type_text(DATA_FIELD, str(snapshot))
-                desktop.click(CONNECT)
+                desktop.submit(CONNECT)
+                # Allow the 30-second native deadline to report a concrete
+                # result before treating the UI as stuck.
                 desktop.wait("native verification of the disposable snapshot",
-                             lambda root, deadline: shows(root, deadline, VALIDATED))
+                             lambda root, deadline: shows(root, deadline, VALIDATED), seconds=40)
                 print("Verified the desktop accepted the disposable snapshot", flush=True)
                 desktop.wait("exact native tip in the read-only dashboard",
                              lambda root, deadline: shows_hash(root, deadline, expected_hash))
 
                 desktop.type_text(HASH_FIELD, expected_hash)
-                desktop.click(SEARCH_HASH)
+                desktop.submit(SEARCH_HASH)
                 desktop.wait("explorer result from the native companion", lambda root, deadline: (
                     shows(root, deadline, FOUND) and shows_hash_in_table(root, deadline, expected_hash)
                 ))
@@ -278,7 +305,13 @@ def exercise_snapshot(package):
             except Exception as error:
                 diagnostic.seek(max(0, diagnostic.seek(0, os.SEEK_END) - 4096))
                 detail = diagnostic.read(4096).decode("utf-8", errors="replace").strip()
-                raise RuntimeError(f"{error}; desktop stderr tail: {detail}") from error
+                state = "desktop window unavailable"
+                if desktop is not None:
+                    try:
+                        state = snapshot_diagnostics(desktop, expected_hash)
+                    except (GLib.Error, RuntimeError):
+                        state = "snapshot diagnostics unavailable"
+                raise RuntimeError(f"{error}; UI state: {state}; desktop stderr tail: {detail}") from error
             finally:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
