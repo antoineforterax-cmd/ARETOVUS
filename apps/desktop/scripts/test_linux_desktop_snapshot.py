@@ -93,9 +93,11 @@ def labels(element):
         yield name
     text = element.get_text_iface()
     if text is not None:
-        length = text.get_character_count()
+        # GI can return an Accessible implementing Text. Dispatch explicitly to
+        # the interface: Accessible.get_text() is a different, zero-arg method.
+        length = Atspi.Text.get_character_count(text)
         if 0 < length <= 1024:
-            value = text.get_text(0, length)
+            value = Atspi.Text.get_text(text, 0, length)
             if value:
                 yield value
 

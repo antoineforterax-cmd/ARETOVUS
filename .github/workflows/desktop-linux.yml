@@ -46,6 +46,8 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
             libayatana-appindicator3-dev librsvg2-dev xvfb xauth xdotool \
             python3-gi gir1.2-atspi-2.0 at-spi2-core libatk-adaptor dbus-daemon
+      - name: Test AT-SPI Text interface dispatch and label bounds
+        run: /usr/bin/python3 -m unittest discover -s apps/desktop/scripts -p test_linux_desktop_snapshot_labels.py -v
       - name: Reject malformed Linux lab archives
         run: python3 -m unittest discover -s apps/desktop/scripts -p test_portable_linux_lab.py -v
       - name: Test and compile the locked frontend
