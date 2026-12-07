@@ -1,0 +1,20 @@
+name: resolve-regtest-dalek
+on:
+  push:
+    branches: [ci/resolve-regtest-dalek-20261207]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve the new Ed25519 stack
+        run: |
+          cargo update -p ed25519-dalek --precise 3.0.0
+          cargo tree -i curve25519-dalek
+          echo "REGTEST_LOCK=$(base64 -w 0 Cargo.lock)"
+          cargo check --workspace --all-targets --locked
