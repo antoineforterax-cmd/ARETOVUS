@@ -2172,10 +2172,12 @@ mod tests {
 
         const STAGE: &str = "ARETOVUS_TEST_MANIFEST_EXIT";
         if let Ok(stage) = std::env::var(STAGE) {
-            let bytes = fs::read("candidate.bin").unwrap();
+            assert!(matches!(stage.as_str(), "partial" | "synced" | "renamed"));
+            let bytes = read_bounded_limit(Path::new("candidate.bin"), MAX_SNAPSHOT_BYTES).unwrap();
             let name = fs::read_to_string("candidate.name").unwrap();
             let target = Path::new(&name);
             assert_eq!(target.file_name(), Some(target.as_os_str()));
+            assert_eq!(target.extension().unwrap(), INDEX_EXTENSION);
             write_immutable_with_operations(
                 target,
                 &bytes,
@@ -2226,7 +2228,10 @@ mod tests {
             let recovered = load().unwrap();
             let published = stage == "renamed";
             assert_eq!(manifest.exists(), published);
-            assert_eq!(recovered.tip_hash(), if published { new_tip } else { old_tip });
+            assert_eq!(
+                recovered.tip_hash(),
+                if published { new_tip } else { old_tip }
+            );
             assert_eq!(recovered.known_block_count(), if published { 2 } else { 1 });
 
             save_snapshot(&path, &original).unwrap();
