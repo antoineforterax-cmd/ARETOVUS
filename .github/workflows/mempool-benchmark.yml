@@ -29,6 +29,16 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release --locked -p aretovus-core --test mempool_benchmark -- --include-ignored --nocapture --test-threads=1 2>&1 | tee target/mempool-measurements/results.txt
+      - name: Vérifier 10 000 paiements signés et le rejet atomique des lots invalides
+        shell: bash
+        env:
+          ARETOVUS_SIGNED_LOAD: full
+        run: |
+          set -euo pipefail
+          log=target/mempool-measurements/signed-load.txt
+          cargo test --release --locked -p aretovus-core --test mempool_benchmark signed_batch_atomicity_under_load -- --exact --nocapture 2>&1 | tee "$log"
+          grep -Fxq 'signed load: accepted=10000 invalid_batches=100 replays=100' "$log"
+          grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
