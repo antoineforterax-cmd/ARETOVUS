@@ -218,6 +218,15 @@ mod tests {
         let ed_sig_start = 32 + ml_public.len();
         tx.auth_data[ed_sig_start..ed_sig_start + ed_sig.len()].copy_from_slice(&ed_sig);
         tx.auth_data[ed_sig_start + ed_sig.len()..].copy_from_slice(ml_sig.as_slice());
+        use crate::codec::CanonicalEncode;
+        let bytes = tx.to_canonical_bytes().unwrap();
+        for (index, block) in bytes.chunks(64).enumerate() {
+            print!("VECTOR_{}_{}=", tx.version, index);
+            for byte in block {
+                print!("{byte:02x}");
+            }
+            println!();
+        }
         assert_eq!(verify_account_transaction(&tx), Ok(()));
 
         // Valid v2 hybrid signatures MUST NOT authorize a native Testnet
@@ -321,6 +330,15 @@ mod tests {
             .sign(tx.signing_digest().unwrap().as_bytes())
             .encode();
         tx.auth_data[ML_DSA_65_PUBLIC_KEY_BYTES..].copy_from_slice(signature.as_slice());
+        use crate::codec::CanonicalEncode;
+        let bytes = tx.to_canonical_bytes().unwrap();
+        for (index, block) in bytes.chunks(64).enumerate() {
+            print!("VECTOR_{}_{}=", tx.version, index);
+            for byte in block {
+                print!("{byte:02x}");
+            }
+            println!();
+        }
         assert_eq!(verify_account_transaction(&tx), Ok(()));
 
         tx.amount = Amount::from_units(6).unwrap();
@@ -333,6 +351,15 @@ mod tests {
     #[test]
     fn accepts_signature_for_canonical_signing_digest() {
         let (_, tx) = signed_transaction();
+        use crate::codec::CanonicalEncode;
+        let bytes = tx.to_canonical_bytes().unwrap();
+        for (index, block) in bytes.chunks(64).enumerate() {
+            print!("VECTOR_{}_{}=", tx.version, index);
+            for byte in block {
+                print!("{byte:02x}");
+            }
+            println!();
+        }
         assert_eq!(verify_account_transaction(&tx), Ok(()));
     }
 
