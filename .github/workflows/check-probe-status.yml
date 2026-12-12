@@ -11,6 +11,7 @@ jobs:
       - name: Simulate an interrupted Python probe using the C2 pipeline
         id: probe
         continue-on-error: true
+        shell: bash
         run: python3 -c 'raise SystemExit(17)' | tee report.log
       - name: Require failure to be observable
         run: test "${{ steps.probe.outcome }}" = failure
