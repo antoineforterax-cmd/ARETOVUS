@@ -56,15 +56,17 @@ jobs:
           exit 0
           '@
             $probe = $probe.Replace('__SID__', $sid).Replace('__DIR__', $dir)
-            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
+            # Keep the secondary logon command short and let the reader access
+            # this script under the same inherited permissions as the control.
+            [IO.File]::WriteAllText((Join-Path $dir 'reader.ps1'), $probe)
             $cred = [pscredential]::new("$env:COMPUTERNAME\$name", $secret)
-            $child = Start-Process -FilePath "$PSHOME\powershell.exe" -Credential $cred -WindowStyle Hidden -WorkingDirectory $dir -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $encoded" -Wait -PassThru
+            $child = Start-Process -FilePath "$PSHOME\powershell.exe" -Credential $cred -WindowStyle Hidden -WorkingDirectory $dir -ArgumentList "-NoProfile -NonInteractive -File .\reader.ps1" -Wait -PassThru
             if ($child.ExitCode -ne 0) { throw "Second reader failed with code $($child.ExitCode)" }
             Write-Host 'Second SID read the control and was denied access to all three wallet files.'
           } finally {
             Remove-LocalUser -SID $user.SID
             $secret.Dispose()
-            foreach ($file in 'plain.aretkey','encrypted.aretkey','recovery.txt','control.txt') {
+            foreach ($file in 'plain.aretkey','encrypted.aretkey','recovery.txt','control.txt','reader.ps1') {
               $target = Join-Path $dir $file
               if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target }
             }
