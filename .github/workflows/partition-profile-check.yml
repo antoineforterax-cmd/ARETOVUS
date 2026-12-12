@@ -1,0 +1,116 @@
+name: Partition repeatability and storage profile
+on:
+  push:
+    branches: [test/partition-profile-87c1724-20261212]
+    paths: ['.github/workflows/partition-profile-check.yml']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  repeat-partitions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 87c1724c3b650381ee6df2c4a0b271a5e4ed8f84
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "87c1724c3b650381ee6df2c4a0b271a5e4ed8f84"
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - run: cargo build --locked -p aretovus-node
+      - name: Three independent directories with three forks each
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do
+            dir="target/partition-$i"
+            python3 scripts/testnet_partitions.py --binary target/debug/aretovus-node --output "$dir" --rounds 3 2>&1 | tee "$dir.log"
+            grep -Fxq 'partition cycles passed: 3' "$dir.log"
+            python3 - "$dir/results.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              rows = json.load(f)
+          if len(rows) != 3 or any(r["healed"]["a"] != r["healed"]["b"] or r["fresh"] != r["healed"]["b"] for r in rows):
+              raise SystemExit("divergent peers or missing rounds")
+          print("checked convergence", [round(r["convergence_seconds"], 3) for r in rows])
+          PY
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: partition-measurements
+          path: target/partition-*/results.json
+          retention-days: 14
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 87c1724c3b650381ee6df2c4a0b271a5e4ed8f84
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "87c1724c3b650381ee6df2c4a0b271a5e4ed8f84"
+      - name: Installer Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Précompiler les tests hors des mesures CPU et mémoire
+        run: cargo test --locked -p aretovus-storage --lib --no-run
+      - name: Profiler 2048, 8192 et 32768 blocs sur le même runner
+        env:
+          ARETOVUS_STORAGE_PROFILE: "1"
+          REQUESTED_BLOCKS: ""
+        run: |
+          set -euo pipefail
+          if [ -n "$REQUESTED_BLOCKS" ]; then
+            case "$REQUESTED_BLOCKS" in
+              *[!0-9]*|'') echo "Block count must be a decimal integer" >&2; exit 2 ;;
+            esac
+            if [ "$REQUESTED_BLOCKS" -lt 256 ] || [ "$REQUESTED_BLOCKS" -gt 32768 ]; then
+              echo "Allowed manual block counts: 256..32768" >&2
+              exit 2
+            fi
+            block_counts="$REQUESTED_BLOCKS"
+          else
+            if [ "$GITHUB_REF" = "refs/heads/test/storage-phase-profile-32768-20261031" ] || [ "$GITHUB_REF" = "refs/heads/perf/storage-dedup-retained-page-verification-20261031" ] || [ "$GITHUB_REF" = "refs/heads/perf/storage-p2p-io-accounting-20261031" ]; then
+              block_counts="8192 32768"
+            else
+              block_counts="2048 8192 32768"
+            fi
+          fi
+          echo "Storage profile volumes: $block_counts"
+          for blocks in $block_counts; do
+            export ARETOVUS_STORAGE_PROFILE_BLOCKS="$blocks"
+            log="storage-profile-${blocks}.log"
+            echo "=== Starting $blocks-block storage profile ==="
+            /usr/bin/time -v cargo test --locked -p aretovus-storage --lib tests::repeated_snapshot_phase_profile_with_restart -- --exact --ignored --nocapture 2>&1 | tee "$log"
+            grep -Eq 'test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
+            grep -q 'storage phases:' "$log"
+            if [ "$GITHUB_REF" = refs/heads/perf/storage-p2p-io-accounting-20261031 ]; then
+              grep -q 'existing_block_metadata_checks=' "$log"
+              grep -q 'cache_page_hits=' "$log"
+              grep -q 'prune_page_seconds=' "$log"
+            fi
+            expected_saves=$(((blocks + 63) / 64))
+            grep -Eq "storage volume probe: height=${blocks} known_blocks=$((blocks + 1)) snapshot_calls=${expected_saves}([[:space:]]|$)" "$log"
+          done
+          {
+            echo '## Storage phase measurements (single runner, same commit)'
+            echo
+            for blocks in $block_counts; do
+              echo "### ${blocks} blocks"
+              echo 'Completed, restored and checked height, tip and block count.'
+              grep 'storage phases:' "storage-profile-${blocks}.log" | tail -1
+              grep 'storage volume probe:' "storage-profile-${blocks}.log" | tail -1
+              grep 'Maximum resident set size' "storage-profile-${blocks}.log" | tail -1
+              echo
+            done
+            echo 'Synthetic Regtest snapshots only; not network sync or a disk-failure test.'
+          } | tee storage-profile-summary.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: storage-phase-evidence
+          path: |
+            storage-profile-*.log
+            storage-profile-summary.md
+          retention-days: 14
