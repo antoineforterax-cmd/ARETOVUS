@@ -1,7 +1,7 @@
 name: priority-integration
 on:
   push:
-    branches: [ci/priority-integration-20261212]
+    branches: [ci/stabilization-all-20261212]
 permissions:
   contents: read
 jobs:
@@ -51,26 +51,36 @@ jobs:
             --recovery-seconds 2
 
   native-reorg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust 1.99.1
         run: rustup toolchain install 1.99.1 --profile minimal
       - name: Compile ARETOVUS node on pinned SHA
         run: cargo build --locked -p aretovus-node
-      - name: Validate signed ML-DSA-65 orphan re-insertion during background TCP sync
-        run: cargo test --locked -p aretovus-node --lib p2p::tests::background_tcp_sync_restores_orphaned_payment_and_pending_successor -- --exact
-      - name: Validate signed ML-DSA-65 orphan re-insertion after direct block RPC reorg
-        run: cargo test --locked -p aretovus-node --lib p2p::tests::direct_block_rpc_restores_orphans_after_tie_break_reorg -- --exact
+      - name: Require each signed ML-DSA-65 orphan recovery test to run and pass
+        run: |
+          set -euo pipefail
+          for name in \
+            background_tcp_sync_restores_orphaned_payment_and_pending_successor \
+            direct_block_rpc_restores_orphans_after_tie_break_reorg
+          do
+            case_name="p2p::orphan_reinsertion_tests::$name"
+            log="target/c2-$name.log"
+            cargo test --locked -p aretovus-node --lib "$case_name" -- --exact --format pretty 2>&1 | tee "$log"
+            grep -Fxq "test $case_name ... ok" "$log" || {
+              echo "::error::Missing successful test $case_name"
+              exit 1
+            }
+          done
       - name: Three partition and autonomous-reconnection cycles, independent node directories
-        run: python3 scripts/testnet_partitions.py --binary target/debug/aretovus-node --output target/c2-partitions --rounds 3 | tee target/c2-partitions.log
+        run: python3 scripts/testnet_partitions.py --binary target/debug/aretovus-node --output target/c2-partitions --rounds 3 2>&1 | tee target/c2-partitions.log
       - name: Reconnect after source loss and restart
-        run: python3 scripts/testnet_reconnect.py --binary target/debug/aretovus-node --output target/c2-reconnect | tee target/c2-reconnect.log
-
+        run: python3 scripts/testnet_reconnect.py --binary target/debug/aretovus-node --output target/c2-reconnect 2>&1 | tee target/c2-reconnect.log
   wallet-file-open:
     strategy:
       fail-fast: false
@@ -160,3 +170,127 @@ jobs:
         run: |
           $target = Join-Path $env:RUNNER_TEMP 'aretovus-two-pc-package-check'
           python scripts/testnet_two_node_package_smoke.py --package-root $target
+
+  linux-host-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Tauri, virtual display and accessibility dependencies
+        timeout-minutes: 5
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev xvfb xauth xdotool \
+            python3-gi gir1.2-atspi-2.0 at-spi2-core libatk-adaptor dbus-daemon
+      - name: Test AT-SPI Text interface dispatch and label bounds
+        run: /usr/bin/python3 -m unittest discover -s apps/desktop/scripts -p test_linux_desktop_snapshot_labels.py -v
+      - name: Reject malformed Linux lab archives
+        run: python3 -m unittest discover -s apps/desktop/scripts -p test_portable_linux_lab.py -v
+      - name: Test and compile the locked frontend
+        working-directory: apps/desktop
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
+      - name: Test the native Linux host contract
+        run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
+      - name: Build the Linux desktop with embedded frontend
+        run: cargo build --release --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
+      - name: Build the native node and adjacent read-only companions
+        run: >-
+          cargo build --release --locked -p aretovus-node
+          --bin aretovus-node --bin aretovus-local-bridge --bin aretovus-explorer
+      - name: Build, verify and safely extract the unsigned Linux lab archive
+        run: |
+          archive="$RUNNER_TEMP/aretovus-desktop-Linux-x86_64-lab-UNSIGNED.tar.gz"
+          sha="$(git rev-parse HEAD)"
+          python3 apps/desktop/scripts/package_linux_lab.py pack \
+            --desktop apps/desktop/src-tauri/target/release/aretovus-desktop \
+            --bridge target/release/aretovus-local-bridge \
+            --explorer target/release/aretovus-explorer \
+            --node target/release/aretovus-node --source-sha "$sha" --output "$archive"
+          python3 apps/desktop/scripts/package_linux_lab.py verify --archive "$archive" \
+            --expected-sha "$sha" --extract-to "$RUNNER_TEMP/ARETOVUS Linux lab"
+      - name: Exercise the extracted Rust node and companions
+        run: |
+          extracted="$RUNNER_TEMP/ARETOVUS Linux lab"
+          python3 apps/desktop/scripts/test_native_integration.py \
+            --node "$extracted/aretovus-node" --bridge "$extracted/aretovus-local-bridge" \
+            --explorer "$extracted/aretovus-explorer"
+      - name: Read a disposable snapshot through the extracted WebKitGTK desktop
+        timeout-minutes: 5
+        run: >-
+          xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session --
+          /usr/bin/python3 apps/desktop/scripts/test_linux_desktop_snapshot.py
+          "$RUNNER_TEMP/ARETOVUS Linux lab"
+
+  second-reader:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - run: cargo test --locked -p aretovus-wallet --test windows_acl_fixture --no-run
+      - name: Confirm denial under an independent local Windows account
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
+          $suffix = [guid]::NewGuid().ToString('N')
+          $name = 'av' + $suffix.Substring(0, 12)
+          $dir = Join-Path $env:PUBLIC "aretovus-acl-$suffix"
+          $secret = ConvertTo-SecureString ('Av!' + [guid]::NewGuid().ToString('N') + '5') -AsPlainText -Force
+          $user = New-LocalUser -Name $name -Password $secret -AccountExpires (Get-Date).AddHours(1)
+          try {
+            $sid = $user.SID.Value
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
+            New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+            icacls.exe $dir /grant "*${sid}:(OI)(CI)RX"
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot grant control access' }
+            $env:ARETOVUS_ACL_FIXTURE = $dir
+            cargo test --locked -p aretovus-wallet --test windows_acl_fixture -- --exact create_acl_fixture --ignored
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to prepare fixture' }
+            [IO.File]::WriteAllText((Join-Path $dir 'control.txt'), 'public')
+            $probe = @'
+          $ErrorActionPreference = 'Stop'
+          if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne '__SID__') { exit 10 }
+          if ([IO.File]::ReadAllText('__DIR__\control.txt') -ne 'public') { exit 11 }
+          foreach ($file in 'plain.aretkey','encrypted.aretkey','recovery.txt') {
+            try {
+              $stream = [IO.File]::OpenRead((Join-Path '__DIR__' $file))
+              $stream.Dispose()
+              exit 12
+            } catch [UnauthorizedAccessException] {
+              continue
+            } catch {
+              exit 13
+            }
+          }
+          exit 0
+          '@
+            $probe = $probe.Replace('__SID__', $sid).Replace('__DIR__', $dir)
+            # Keep the secondary logon command short and let the reader access
+            # this script under the same inherited permissions as the control.
+            [IO.File]::WriteAllText((Join-Path $dir 'reader.ps1'), $probe)
+            $cred = [pscredential]::new("$env:COMPUTERNAME\$name", $secret)
+            $child = Start-Process -FilePath "$PSHOME\powershell.exe" -Credential $cred -WindowStyle Hidden -WorkingDirectory $dir -ArgumentList "-NoProfile -NonInteractive -File .\reader.ps1" -Wait -PassThru
+            if ($child.ExitCode -ne 0) { throw "Second reader failed with code $($child.ExitCode)" }
+            Write-Host 'Second SID read the control and was denied access to all three wallet files.'
+          } finally {
+            Remove-LocalUser -SID $user.SID
+            $secret.Dispose()
+            foreach ($file in 'plain.aretkey','encrypted.aretkey','recovery.txt','control.txt','reader.ps1') {
+              $target = Join-Path $dir $file
+              if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target }
+            }
+            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir }
+          }

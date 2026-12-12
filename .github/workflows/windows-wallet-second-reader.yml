@@ -1,0 +1,74 @@
+name: windows-wallet-second-reader
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/windows-wallet-second-reader.yml"
+      - "crates/aretovus-wallet/src/windows_private_file.rs"
+      - "crates/aretovus-wallet/src/keys.rs"
+      - "crates/aretovus-wallet/tests/windows_acl_fixture.rs"
+permissions:
+  contents: read
+jobs:
+  second-reader:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - run: cargo test --locked -p aretovus-wallet --test windows_acl_fixture --no-run
+      - name: Confirm denial under an independent local Windows account
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
+          $suffix = [guid]::NewGuid().ToString('N')
+          $name = 'av' + $suffix.Substring(0, 12)
+          $dir = Join-Path $env:PUBLIC "aretovus-acl-$suffix"
+          $secret = ConvertTo-SecureString ('Av!' + [guid]::NewGuid().ToString('N') + '5') -AsPlainText -Force
+          $user = New-LocalUser -Name $name -Password $secret -AccountExpires (Get-Date).AddHours(1)
+          try {
+            $sid = $user.SID.Value
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
+            New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+            icacls.exe $dir /grant "*${sid}:(OI)(CI)RX"
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot grant control access' }
+            $env:ARETOVUS_ACL_FIXTURE = $dir
+            cargo test --locked -p aretovus-wallet --test windows_acl_fixture -- --exact create_acl_fixture --ignored
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to prepare fixture' }
+            [IO.File]::WriteAllText((Join-Path $dir 'control.txt'), 'public')
+            $probe = @'
+          $ErrorActionPreference = 'Stop'
+          if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne '__SID__') { exit 10 }
+          if ([IO.File]::ReadAllText('__DIR__\control.txt') -ne 'public') { exit 11 }
+          foreach ($file in 'plain.aretkey','encrypted.aretkey','recovery.txt') {
+            try {
+              $stream = [IO.File]::OpenRead((Join-Path '__DIR__' $file))
+              $stream.Dispose()
+              exit 12
+            } catch [UnauthorizedAccessException] {
+              continue
+            } catch {
+              exit 13
+            }
+          }
+          exit 0
+          '@
+            $probe = $probe.Replace('__SID__', $sid).Replace('__DIR__', $dir)
+            # Keep the secondary logon command short and let the reader access
+            # this script under the same inherited permissions as the control.
+            [IO.File]::WriteAllText((Join-Path $dir 'reader.ps1'), $probe)
+            $cred = [pscredential]::new("$env:COMPUTERNAME\$name", $secret)
+            $child = Start-Process -FilePath "$PSHOME\powershell.exe" -Credential $cred -WindowStyle Hidden -WorkingDirectory $dir -ArgumentList "-NoProfile -NonInteractive -File .\reader.ps1" -Wait -PassThru
+            if ($child.ExitCode -ne 0) { throw "Second reader failed with code $($child.ExitCode)" }
+            Write-Host 'Second SID read the control and was denied access to all three wallet files.'
+          } finally {
+            Remove-LocalUser -SID $user.SID
+            $secret.Dispose()
+            foreach ($file in 'plain.aretkey','encrypted.aretkey','recovery.txt','control.txt','reader.ps1') {
+              $target = Join-Path $dir $file
+              if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target }
+            }
+            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir }
+          }
