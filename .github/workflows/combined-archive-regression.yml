@@ -1,0 +1,81 @@
+name: combined-archive-regression
+on:
+  push:
+    branches: [ci/combined-archives-regtest-20261212]
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Installer Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Installer Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Construire les binaires du testnet
+        run: cargo build --workspace --release --locked
+      - name: Vérifier le verrou de dossier entre processus
+        run: python scripts/testnet_lock_smoke.py
+      - name: Créer l’archive et vérifier ses sommes de contrôle
+        run: python scripts/package_testnet.py
+      - name: Vérifier l'archive Windows avant usage sur deux PC
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Get-ChildItem -Path dist -Filter 'aretovus-testnet-windows-*.zip' | Select-Object -First 1
+          if (-not $archive) { throw 'Missing Windows archive' }
+          $target = Join-Path $env:RUNNER_TEMP 'aretovus-two-pc-package-check'
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $target
+          $sourceRevision = (git rev-parse HEAD).Substring(0, 12)
+          & (Join-Path (Get-Location) 'scripts/two_pc_preflight.ps1') -PackageRoot $target -ExpectedRevision $sourceRevision -Offline
+      - name: Exercicer deux noeuds Windows extraits et leur redemarrage
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'aretovus-two-pc-package-check'
+          python scripts/testnet_two_node_package_smoke.py --package-root $target
+  metadata-repro:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Repack synthetic binaries with changed mtimes and verify identical digests
+        run: python scripts/test_package_reproducibility.py
+  rustsec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Install pinned cargo-audit
+        run: cargo install cargo-audit --version 0.22.2 --locked
+      - name: Audit locked Rust dependencies
+        run: cargo audit --file Cargo.lock
+
+      - name: Install pinned cargo-deny
+        run: cargo install cargo-deny --version 0.19.9 --locked
+      - name: Check dependency licenses and sources
+        run: cargo deny --locked check licenses sources
