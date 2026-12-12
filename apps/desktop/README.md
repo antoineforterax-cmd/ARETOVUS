@@ -12,7 +12,23 @@ Travail expérimental pour les tickets #181 et #178 ; dépend de **PR #192** et 
 4. **Important :** placer le binaire `aretovus-local-bridge` construit à côté du binaire `aretovus-desktop` produit par Tauri (ou configurer le même dossier cible Cargo de façon maîtrisée). Pas de résolution par PATH ni de binaire téléchargeable depuis la webview.
 5. Dans l'application, indiquer un chemin de **snapshot testnet natif déjà créé** puis connecter. La hauteur, le tip et le travail proviennent du vrai nœud via le pont ; la vue se rafraîchit toutes les 20 secondes, avec erreur explicite si le pont est indisponible.
 
-Les fichiers de verrouillage npm et Cargo sont désormais présents sur cette branche, mais la reproductibilité des binaires et la signature des installateurs restent à démontrer. Cette étape ne revendique **pas** un installateur utilisable par le public. Le build CI frontend valide typage/tests, la compilation hôte Tauri et le packaging multi-OS restent à vérifier séparément.
+Les fichiers de verrouillage npm et Cargo permettent de reproduire le graphe des dépendances. La reproductibilité des binaires et la signature des installateurs restent à démontrer. Les contrôles de compilation et de démarrage de l’hôte sont distincts des essais sur les archives extraites.
+
+### Archive portable de laboratoire sous Linux
+
+Le workflow [desktop-linux](../../.github/workflows/desktop-linux.yml) construit sous Ubuntu 24.04 x86‑64 un `.tar.gz` testnet non signé. Le desktop Tauri embarque le frontend. Le pont local, l’explorateur et le nœud CLI sont placés à côté de lui et compilés depuis la même révision. L’archive inclut un manifeste, les empreintes SHA‑256 et les avis du dépôt. Les empreintes contrôlent l’intégrité des fichiers et la révision déclarée. L’origine du téléchargement se vérifie auprès du job GitHub Actions qui a produit l’archive.
+
+Depuis le dépôt, vérifie l’archive téléchargée avec la révision complète affichée dans ce job et un répertoire neuf sous un parent privé. GitHub Actions peut livrer le `.tar.gz` à l’intérieur d’un ZIP d’artefact.
+
+```sh
+python3 apps/desktop/scripts/package_linux_lab.py verify \
+  --archive /chemin/vers/aretovus-desktop-Linux-x86_64-lab-UNSIGNED.tar.gz \
+  --expected-sha REVISION_GIT_COMPLETE --extract-to "$HOME/aretovus-linux-lab"
+```
+
+Avec WebKitGTK 4.1 et une session graphique disponibles, lance `"$HOME/aretovus-linux-lab/aretovus-desktop"` puis sélectionne un dossier testnet natif créé avec `aretovus-node`. Garde les quatre binaires ensemble dans le répertoire privé et utilise un snapshot jetable. L’archive du laboratoire est disponible trois jours dans le job qui l’a validée.
+
+La CI vérifie le paquet, exécute les compagnons extraits et contrôle l’ouverture d’un snapshot miné sur place dans le WebView GTK, via l’interface React et l’arbre d’accessibilité AT‑SPI sous Xvfb. Le dashboard est en lecture seule. Les essais sur un bureau Linux physique, les autres distributions et la signature du logiciel restent à valider.
 
 ## Sécurité
 

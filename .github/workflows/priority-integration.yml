@@ -1,0 +1,162 @@
+name: priority-integration
+on:
+  push:
+    branches: [ci/priority-integration-20261212]
+permissions:
+  contents: read
+jobs:
+  kernel-enospc-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Compile the targeted regression before mounting tmpfs
+        run: cargo test --locked -p aretovus-storage --lib --no-run
+      - name: Fill isolated 32 MiB tmpfs, verify recovery and retry
+        run: |
+          set -euo pipefail
+          mountdir="$(mktemp -d)"
+          cleanup() {
+            if mountpoint -q "$mountdir"; then sudo umount "$mountdir"; fi
+            rmdir "$mountdir" || true
+          }
+          trap cleanup EXIT
+          sudo mount -t tmpfs -o size=32m,nosuid,nodev tmpfs "$mountdir"
+          sudo chown "$(id -u):$(id -g)" "$mountdir"
+          test "$(findmnt -n -o FSTYPE --target "$mountdir")" = "tmpfs"
+          test "$(findmnt -n -o TARGET --target "$mountdir")" = "$mountdir"
+          df -h "$mountdir"
+          ARETOVUS_ENOSPC_PROBE=1 ARETOVUS_ENOSPC_TEST_ROOT="$mountdir" \
+            cargo test --locked -p aretovus-storage --lib tests::genuine_enospc_tmpfs_preserves_recovery_and_retry \
+              -- --exact --ignored --nocapture 2>&1 | tee real-enospc-tmpfs.log
+          grep -Fq 'test result: ok. 1 passed; 0 failed;' real-enospc-tmpfs.log
+          grep -Fq 'real ENOSPC tmpfs: recovered prior tip and retried successfully' real-enospc-tmpfs.log
+
+  lease-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Build ARETOVUS testnet node
+        run: cargo build -p aretovus-node --locked
+      - name: Verify bounded sequential lease recovery, without concurrent saturation
+        run: |
+          python3 scripts/testnet_lease_recovery_probe.py \
+            --binary target/debug/aretovus-node \
+            --report target/c1-sequential-lease-recovery.json \
+            --cycles 8 \
+            --recovery-seconds 2
+
+  native-reorg:
+    defaults:
+      run:
+        shell: bash
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Compile ARETOVUS node on pinned SHA
+        run: cargo build --locked -p aretovus-node
+      - name: Validate signed ML-DSA-65 orphan re-insertion during background TCP sync
+        run: cargo test --locked -p aretovus-node --lib p2p::tests::background_tcp_sync_restores_orphaned_payment_and_pending_successor -- --exact
+      - name: Validate signed ML-DSA-65 orphan re-insertion after direct block RPC reorg
+        run: cargo test --locked -p aretovus-node --lib p2p::tests::direct_block_rpc_restores_orphans_after_tie_break_reorg -- --exact
+      - name: Three partition and autonomous-reconnection cycles, independent node directories
+        run: python3 scripts/testnet_partitions.py --binary target/debug/aretovus-node --output target/c2-partitions --rounds 3 | tee target/c2-partitions.log
+      - name: Reconnect after source loss and restart
+        run: python3 scripts/testnet_reconnect.py --binary target/debug/aretovus-node --output target/c2-reconnect | tee target/c2-reconnect.log
+
+  wallet-file-open:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Build wallet with locked dependencies
+        run: cargo build --locked -p aretovus-wallet
+      - name: Run wallet unit and file-open regression tests
+        run: cargo test --locked -p aretovus-wallet --lib
+  rustsec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Install pinned cargo-audit
+        run: cargo install cargo-audit --version 0.22.2 --locked
+      - name: Audit locked Rust dependencies
+        run: cargo audit --file Cargo.lock
+
+      - name: Install pinned cargo-deny
+        run: cargo install cargo-deny --version 0.19.9 --locked
+      - name: Check dependency licenses and sources
+        run: cargo deny --locked check licenses sources
+  metadata-repro:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Repack synthetic binaries with changed mtimes and verify identical digests
+        run: python scripts/test_package_reproducibility.py
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Installer Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Installer Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Construire les binaires du testnet
+        run: cargo build --workspace --release --locked
+      - name: Vérifier le verrou de dossier entre processus
+        run: python scripts/testnet_lock_smoke.py
+      - name: Créer l’archive et vérifier ses sommes de contrôle
+        run: python scripts/package_testnet.py
+      - name: Vérifier l'archive Windows avant usage sur deux PC
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Get-ChildItem -Path dist -Filter 'aretovus-testnet-windows-*.zip' | Select-Object -First 1
+          if (-not $archive) { throw 'Missing Windows archive' }
+          $target = Join-Path $env:RUNNER_TEMP 'aretovus-two-pc-package-check'
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $target
+          $sourceRevision = (git rev-parse HEAD).Substring(0, 12)
+          & (Join-Path (Get-Location) 'scripts/two_pc_preflight.ps1') -PackageRoot $target -ExpectedRevision $sourceRevision -Offline
+      - name: Exercicer deux noeuds Windows extraits et leur redemarrage
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'aretovus-two-pc-package-check'
+          python scripts/testnet_two_node_package_smoke.py --package-root $target
