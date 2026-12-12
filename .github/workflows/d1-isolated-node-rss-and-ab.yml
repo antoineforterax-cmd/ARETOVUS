@@ -5,6 +5,7 @@ on:
     paths:
       - "scripts/d1_isolated_node_sync_profile.py"
       - "scripts/d1_verify_while_mining.py"
+      - "scripts/test_d1_client_sample.py"
       - ".github/workflows/d1-isolated-node-rss-and-ab.yml"
   push:
     branches: [main, test/d1-isolated-node-sync-metrics-20261102]
@@ -20,6 +21,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install pinned Rust
         run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Verify process exit handling before measuring the node
+        run: python3 scripts/test_d1_client_sample.py
       - name: Build node outside measured interval
         run: cargo build --locked -p aretovus-node
       - name: Sample actual node processes during short local TCP sync
