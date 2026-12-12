@@ -15,4 +15,5 @@ jobs:
       - name: Installer Rust 1.99.1
         run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
       - name: Record synthetic public transactions from the original lockfile
-        run: cargo test --locked -p aretovus-core --lib signature::tests:: -- --nocapture --test-threads=1
+        run: |
+          cargo test --locked -p aretovus-core --lib signature::tests:: -- --nocapture --test-threads=1
