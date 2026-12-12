@@ -1,0 +1,149 @@
+name: Storage A-B compatibility and measurements
+on:
+  push:
+    branches: [test/storage-ab-20261212]
+    paths: ['.github/workflows/storage-ab.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: before
+          ref: 87c1724c3b650381ee6df2c4a0b271a5e4ed8f84
+          persist-credentials: false
+      - run: test "$(git -C before rev-parse HEAD)" = "87c1724c3b650381ee6df2c4a0b271a5e4ed8f84"
+      - uses: actions/checkout@v4
+        with:
+          path: after
+          ref: eeedfd0e81f5b5735dc5678c7b90ad8ff8cbfebe
+          persist-credentials: false
+      - run: test "$(git -C after rev-parse HEAD)" = "eeedfd0e81f5b5735dc5678c7b90ad8ff8cbfebe"
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Filename only, alternating order, 1024000 names per sample
+        run: |
+          cat > names.rs <<'RUST'
+          use std::{fmt,fmt::Write as _,hint::black_box,time::Instant};
+          const BLOCK_EXTENSION:&str="aretblk";
+          pub const HASH_LEN: usize = 32;
+          
+          /// Condensat de 32 octets.
+          #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+          pub struct Hash256([u8; HASH_LEN]);
+          
+          impl Hash256 {
+              /// Condensat nul (sert de parent au premier bloc d'expérience).
+              pub const ZERO: Hash256 = Hash256([0u8; HASH_LEN]);
+          
+              /// Crée un condensat à partir d'octets bruts.
+              pub const fn from_bytes(bytes: [u8; HASH_LEN]) -> Self {
+                  Hash256(bytes)
+              }
+          
+              /// Octets bruts.
+              pub const fn as_bytes(&self) -> &[u8; HASH_LEN] {
+                  &self.0
+              }
+          
+              /// Représentation hexadécimale minuscule (64 caractères).
+              pub fn to_hex(&self) -> String {
+                  let mut out = String::with_capacity(HASH_LEN * 2);
+                  self.append_hex(&mut out);
+                  out
+              }
+          
+              /// Ajoute les 64 caractères hexadécimaux au tampon sans effacer son contenu.
+              pub fn append_hex(&self, out: &mut String) {
+                  const HEX: &[u8; 16] = b"0123456789abcdef";
+                  for byte in self.0 {
+                      out.push(HEX[usize::from(byte >> 4)] as char);
+                      out.push(HEX[usize::from(byte & 0x0f)] as char);
+                  }
+              }
+          }
+          
+          impl fmt::Debug for Hash256 {
+              fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                  write!(f, "Hash256({})", self.to_hex())
+              }
+          }
+          
+          impl fmt::Display for Hash256 {
+              fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                  f.write_str(&self.to_hex())
+              }
+          }
+          
+          
+          fn set_block_filename(name: &mut String, id: &Hash256) {
+              name.clear();
+              id.append_hex(name);
+              name.push('.');
+              name.push_str(BLOCK_EXTENSION);
+          }
+          
+          
+          fn old(block_name:&mut String,block_id:&Hash256){
+           block_name.clear();
+           write!(block_name,"{block_id}.{BLOCK_EXTENSION}").unwrap();
+          }
+          fn run(f:fn(&mut String,&Hash256),ids:&[Hash256])->u128{
+           let mut name=String::with_capacity(72);
+           let now=Instant::now();
+           for _ in 0..250 {for id in ids { f(&mut name,black_box(id));black_box(&name); }}
+           now.elapsed().as_nanos()
+          }
+          fn main(){
+           let ids:Vec<_>=(0..4096u32).map(|k|Hash256::from_bytes(std::array::from_fn(|i|k.wrapping_mul(1234567).rotate_left(i as u32) as u8))).collect();
+           let mut a=String::new();let mut b=String::new();
+           for id in &ids {old(&mut a,id);set_block_filename(&mut b,id);assert_eq!(a,b);}
+           for i in 0..8{let (a,b)=if i%2==0{(run(old,&ids),run(set_block_filename,&ids))}else{let b=run(set_block_filename,&ids);(run(old,&ids),b)};println!("{a} {b}");}
+          }
+          RUST
+          rustc +1.99.1 -O --edition 2021 names.rs -o names
+          ./names | tee names.txt
+      - name: Cross-read V6 snapshots and profile A B B A
+        run: |
+          set -euo pipefail
+          for rev in before after; do
+            (cd "$rev" && cargo test --locked -p aretovus-storage --lib --no-run)
+          done
+          probe() {
+            local rev="$1" test="$2" log="$3"
+            (cd "$rev" && cargo test --locked -p aretovus-storage --lib "tests::$test" -- --exact --ignored --nocapture) 2>&1 | tee "$log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
+          }
+          for src in before after; do
+            dst=before
+            if [[ "$src" == before ]]; then dst=after; fi
+            export ARETOVUS_CROSS_RUNNER_EXPORT_DIR="$RUNNER_TEMP/from-$src"
+            mkdir "$ARETOVUS_CROSS_RUNNER_EXPORT_DIR"
+            export ARETOVUS_CROSS_RUNNER_IMPORT_DIR="$ARETOVUS_CROSS_RUNNER_EXPORT_DIR"
+            probe "$src" cross_runner_v6_backup_producer "$src-producer.log"
+            probe "$dst" cross_runner_v6_backup_consumer "$dst-consumer.log"
+            grep -Fq 'snapshot restored, side branch reorg and resave verified' "$dst-consumer.log"
+            echo "compatibility $src -> $dst passed"
+          done
+          export ARETOVUS_STORAGE_PROFILE=1 ARETOVUS_STORAGE_PROFILE_BLOCKS=8192
+          i=0
+          for rev in before after after before; do
+            i=$((i+1))
+            echo "sample $i $rev"
+            probe "$rev" repeated_snapshot_phase_profile_with_restart "$rev-$i.log"
+            grep -Fq 'height=8192 known_blocks=8193 snapshot_calls=128' "$rev-$i.log"
+            grep -Fq 'existing_block_metadata_checks=8129 new_block_objects=64' "$rev-$i.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: storage-comparison
+          path: |
+            names.txt
+            *.log
+          retention-days: 14
