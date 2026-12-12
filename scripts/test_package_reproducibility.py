@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -51,6 +53,19 @@ class DeterministicPackageTest(unittest.TestCase):
                         self.assertEqual(digest, hashlib.sha256(archive.read(name)).hexdigest())
                     self.assertIn(b"Unsigned CI artifact", archive.read("EXPERIMENTAL_TESTNET.txt"))
                     self.assertIn("scripts/lan_pair.py", archive.namelist())
+                    readme = archive.read("README.md").decode("utf-8")
+                    links = re.findall(r"\]\(([^)]+)\)", readme)
+                    local = {link for link in links if not link.startswith("https://")}
+                    self.assertEqual(local.difference(archive.namelist()), set())
+                    self.assertTrue({"docs/TESTNET_GUIDE.md", "docs/TWO_PC_TEST.md",
+                                     "SHA256SUMS.txt"}.issubset(local))
+                    commit = subprocess.check_output(
+                        ["git", "rev-parse", "HEAD"], cwd=package_testnet.ROOT, text=True
+                    ).strip()
+                    self.assertIn(
+                        f"https://github.com/antoineforterax-cmd/ARETOVUS/tree/{commit}/docs",
+                        links,
+                    )
                 # Exercise offline LAN helper against a real extracted package,
                 # including its synthetic node files and path with spaces.
                 extract_root = root / "ARETOVUS package with spaces"

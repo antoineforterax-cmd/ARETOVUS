@@ -1,0 +1,9 @@
+# ARETOVUS — archive du testnet expérimental
+
+Cette archive contient le nœud et le portefeuille en ligne de commande dans `bin/`. Utilise un dossier de données neuf et des clés de test pour ton premier essai.
+
+1. Vérifie la [révision de cette archive](EXPERIMENTAL_TESTNET.txt) et les [empreintes SHA-256 des fichiers](SHA256SUMS.txt).
+2. Suis le [guide de démarrage local](docs/TESTNET_GUIDE.md) pour lancer le testnet.
+3. Pour tester deux ordinateurs, ouvre la [procédure LAN](docs/TWO_PC_TEST.md). Le [guide d’exploitation](docs/TESTNET_OPERATIONS.md) détaille les sauvegardes et le redémarrage.
+
+La [documentation complète de cette révision](https://github.com/antoineforterax-cmd/ARETOVUS/tree/@SOURCE_COMMIT@/docs) est disponible en ligne. Cette archive de laboratoire est non signée. Utilise uniquement des fonds de test.

@@ -16,9 +16,10 @@ DIST = ROOT / "dist"
 
 
 def main() -> int:
-    revision = subprocess.check_output(
-        ["git", "rev-parse", "--short=12", "HEAD"], cwd=ROOT, text=True
+    source_commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
     ).strip()
+    revision = source_commit[:12]
     operating_system = {"win32": "windows", "darwin": "macos"}.get(
         sys.platform, "linux"
     )
@@ -27,18 +28,18 @@ def main() -> int:
     files = [
         (BIN_DIR / f"aretovus-node{suffix}", f"bin/aretovus-node{suffix}"),
         (BIN_DIR / f"aretovus-wallet{suffix}", f"bin/aretovus-wallet{suffix}"),
-        (ROOT / "README.md", "README.md"),
+        (ROOT / "scripts" / "testnet-package-README.md.in", "README.md"),
         (ROOT / "docs" / "TESTNET_GUIDE.md", "docs/TESTNET_GUIDE.md"),
         (ROOT / "docs" / "TESTNET_OPERATIONS.md", "docs/TESTNET_OPERATIONS.md"),
         (ROOT / "docs" / "PROTOCOL.md", "docs/PROTOCOL.md"),
     ]
     for name in ("TWO_PC_TEST.md", "INTEGRATION_TWO_PC.md"):
-        files.append((ROOT / "docs" / name, f"docs/{name}"))
+        files.append((ROOT / "docs" / "04-exploiter" / name, f"docs/{name}"))
     for name in ("LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "PROVENANCE.md", "SECURITY.md"):
         files.append((ROOT / name, name))
     for name in ("testnet_endurance.py", "testnet_smoke.py", "testnet_soak.py", "two_pc_preflight.ps1", "lan_pair.py"):
         files.append((ROOT / "scripts" / name, f"scripts/{name}"))
-    files.append((ROOT / "docs" / "ENDURANCE_RUN.md", "docs/ENDURANCE_RUN.md"))
+    files.append((ROOT / "docs" / "04-exploiter" / "ENDURANCE_RUN.md", "docs/ENDURANCE_RUN.md"))
     for source, _ in files:
         if not source.is_file():
             raise FileNotFoundError(source)
@@ -58,6 +59,8 @@ def main() -> int:
     with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for source, destination in files:
             data = source.read_bytes()
+            if destination == "README.md":
+                data = data.replace(b"@SOURCE_COMMIT@", source_commit.encode("ascii"))
             archive.writestr(
                 archive_entry(destination, data, executable=destination.startswith("bin/")),
                 data,
