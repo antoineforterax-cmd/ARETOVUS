@@ -87,7 +87,9 @@ def validate_single(path: Path, minimum_hours: int) -> tuple[str, str, int, str,
     # A probe starting before the deadline can finish after it. Include the
     # last verification, but never silently credit an unsampled tail.
     covered = previous + seconds(final.get("verify_seconds", 0))
-    if covered + 0.001 < requested or covered > elapsed + 0.001:
+    # The producer flushes the sample before checking its deadline. Permit
+    # one second for that write, matching the resolution of the UTC records.
+    if covered + 1.0 < requested or covered > elapsed + 0.001:
         raise ValueError(f"{label}: last verification does not cover the requested window")
     if final["height"] != finish["last_height"] or final["tip"] != finish.get("last_tip"):
         raise ValueError(f"{label}: inconsistent final tip")
@@ -200,6 +202,7 @@ def self_test() -> None:
             (1, {"elapsed_seconds": -1}),
             (2, {"elapsed_seconds": 15000}),
             (2, {"elapsed_seconds": 1}),
+            (2, {"elapsed_seconds": 14398}),
             (2, {"verify_seconds": 10}),
             (1, {"height": True}),
             (1, {"tip": "invalid"}),
@@ -210,7 +213,7 @@ def self_test() -> None:
         for path, label in ((left, "pc-a"), (right, "pc-b")):
             events = [json.loads(line) for line in fixture(label, 4, "d" * 64).splitlines()]
             events[0]["duration_required_seconds"] = 14400.0004
-            events[2].update(elapsed_seconds=14399.8, verify_seconds=0.2)
+            events[2].update(elapsed_seconds=14399.8, verify_seconds=0.19)
             path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
         assert compare(left, right, 4) == (2, "d" * 64)
     print("synthetic 4h/72h gates, overlap, timing, types and sample consistency passed")
