@@ -1,0 +1,44 @@
+name: Storage volume validation at eeedfd0
+on:
+  push:
+    branches: [test/volume-eeedfd0-20261212]
+    paths: ['.github/workflows/storage-volumes.yml']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  million:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: eeedfd0e81f5b5735dc5678c7b90ad8ff8cbfebe
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "eeedfd0e81f5b5735dc5678c7b90ad8ff8cbfebe"
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Persist and restore one million Regtest blocks
+        env:
+          ARETOVUS_MILLION_BLOCK_PROBE: "1"
+        run: |
+          set -euo pipefail
+          cargo test --release --locked -p aretovus-storage --lib tests::million_block_persistence_and_restart_probe -- --exact --ignored --nocapture 2>&1 | tee million.log
+          grep -F 'million-block probe: blocks=1000001 ' million.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' million.log
+  core-storage-volume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: eeedfd0e81f5b5735dc5678c7b90ad8ff8cbfebe
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "eeedfd0e81f5b5735dc5678c7b90ad8ff8cbfebe"
+      - name: Installer Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Cross 100,000 blocks, retain a side branch and restart from v6 storage
+        run: |
+          /usr/bin/time -v cargo test --locked -p aretovus-storage --lib tests::volume_above_100k_blocks_with_side_branch_and_restart -- --exact --ignored --nocapture 2>&1 | tee volume.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' volume.log
