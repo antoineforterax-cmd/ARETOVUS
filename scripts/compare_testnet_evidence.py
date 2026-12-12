@@ -55,7 +55,8 @@ def validate_single(path: Path, minimum_hours: int) -> tuple[str, str, int, str,
     required = minimum_hours * 3600
     requested = seconds(start.get("duration_required_seconds"))
     elapsed = seconds(finish.get("elapsed_seconds"))
-    if not required <= requested <= 168 * 3600 or elapsed < requested:
+    # The producer rounds monotonic measurements to milliseconds.
+    if not required <= requested <= 168 * 3600 or elapsed + 0.0005 < requested:
         raise ValueError(f"{label}: requested duration not completed")
     for field in ("local_probe_passed", "duration_reached", "binary_unchanged", "counts_as_4h"):
         if finish.get(field) is not True:
@@ -83,6 +84,11 @@ def validate_single(path: Path, minimum_hours: int) -> tuple[str, str, int, str,
         previous = current
         heights.add(height)
     final = samples[-1]
+    # A probe starting before the deadline can finish after it. Include the
+    # last verification, but never silently credit an unsampled tail.
+    covered = previous + seconds(final.get("verify_seconds", 0))
+    if covered + 0.001 < requested or covered > elapsed + 0.001:
+        raise ValueError(f"{label}: last verification does not cover the requested window")
     if final["height"] != finish["last_height"] or final["tip"] != finish.get("last_tip"):
         raise ValueError(f"{label}: inconsistent final tip")
     if len(heights) < 2 or len(heights) != finish["distinct_heights"]:
@@ -193,11 +199,20 @@ def self_test() -> None:
             (0, {"utc": None}),
             (1, {"elapsed_seconds": -1}),
             (2, {"elapsed_seconds": 15000}),
+            (2, {"elapsed_seconds": 1}),
+            (2, {"verify_seconds": 10}),
             (1, {"height": True}),
             (1, {"tip": "invalid"}),
             (1, {"height": -1}),
         ]:
             reject_change(index, changes)
+        # A fractional-hour request and a final probe straddling its deadline.
+        for path, label in ((left, "pc-a"), (right, "pc-b")):
+            events = [json.loads(line) for line in fixture(label, 4, "d" * 64).splitlines()]
+            events[0]["duration_required_seconds"] = 14400.0004
+            events[2].update(elapsed_seconds=14399.8, verify_seconds=0.2)
+            path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        assert compare(left, right, 4) == (2, "d" * 64)
     print("synthetic 4h/72h gates, overlap, timing, types and sample consistency passed")
 
 
