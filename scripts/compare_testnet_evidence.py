@@ -17,6 +17,8 @@ def latest_run(path: Path) -> tuple[dict, list[dict], dict]:
             if not raw.strip():
                 continue
             event = json.loads(raw)
+            if not isinstance(event, dict):
+                raise ValueError(f"{path}: expected a JSON object")
             kind = event.get("event")
             if kind == "start":
                 current = (event, [], {})
@@ -33,46 +35,68 @@ def latest_run(path: Path) -> tuple[dict, list[dict], dict]:
 
 def validate_single(path: Path, minimum_hours: int) -> tuple[str, str, int, str, datetime, datetime]:
     start, samples, finish = latest_run(path)
-    label = start["host_label"]
-    commit = start["commit"]
-    if not re.fullmatch(r"[a-fA-F0-9]{40}", commit):
+    label = start.get("host_label")
+    if not isinstance(label, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", label):
+        raise ValueError(f"{path}: invalid host label")
+    if finish.get("host_label") != label:
+        raise ValueError(f"{label}: finish belongs to another host")
+    commit = start.get("commit")
+    digest = start.get("binary_sha256")
+    if not isinstance(commit, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", commit):
         raise ValueError(f"{label}: a real 40-character Git SHA is required")
-    if not re.fullmatch(r"[a-fA-F0-9]{64}", start["binary_sha256"]):
+    if not isinstance(digest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
         raise ValueError(f"{label}: missing or malformed binary checksum")
-    if not finish.get("local_probe_passed") or not finish.get("duration_reached"):
-        raise ValueError(f"{label}: no completed local endurance evidence")
-    if minimum_hours == 72 and not finish.get("counts_as_72h"):
-        raise ValueError(f"{label}: 72h gate not met")
-    if minimum_hours == 4 and not (
-        finish.get("counts_as_4h") or finish.get("counts_as_72h")
-    ):
-        raise ValueError(f"{label}: 4h gate not met")
+
+    def seconds(value: object) -> float:
+        if type(value) not in (int, float) or not 0 <= value < float("inf"):
+            raise ValueError(f"{label}: invalid duration")
+        return value
+
     required = minimum_hours * 3600
-    if finish["elapsed_seconds"] < required or start["duration_required_seconds"] < required:
-        raise ValueError(f"{label}: elapsed duration below {minimum_hours}h")
-    if finish["errors"] != 0 or not finish["binary_unchanged"]:
-        raise ValueError(f"{label}: errors or binary changed during run")
-    if len(samples) != finish["samples"] or len(samples) < 2:
-        raise ValueError(f"{label}: sample count mismatch")
-    if any(sample.get("status") != "ok" or sample.get("host_label") != label
-           for sample in samples):
-        raise ValueError(f"{label}: invalid sample")
-    if any(samples[i]["elapsed_seconds"] > samples[i + 1]["elapsed_seconds"]
-           for i in range(len(samples) - 1)):
-        raise ValueError(f"{label}: elapsed sample time moved backwards")
+    requested = seconds(start.get("duration_required_seconds"))
+    elapsed = seconds(finish.get("elapsed_seconds"))
+    if not required <= requested <= 168 * 3600 or elapsed < requested:
+        raise ValueError(f"{label}: requested duration not completed")
+    for field in ("local_probe_passed", "duration_reached", "binary_unchanged", "counts_as_4h"):
+        if finish.get(field) is not True:
+            raise ValueError(f"{label}: missing confirmation for {field}")
+    if finish.get("counts_as_72h") is not (requested >= 72 * 3600):
+        raise ValueError(f"{label}: inconsistent 72h classification")
+    for field in ("errors", "samples", "distinct_heights", "last_height"):
+        if type(finish.get(field)) is not int:
+            raise ValueError(f"{label}: invalid {field}")
+    if finish["errors"] != 0 or len(samples) != finish["samples"] or len(samples) < 2:
+        raise ValueError(f"{label}: errors or sample count mismatch")
+    previous = 0.0
+    heights = set()
+    for sample in samples:
+        height, tip = sample.get("height"), sample.get("tip")
+        if sample.get("status") != "ok" or sample.get("host_label") != label:
+            raise ValueError(f"{label}: invalid sample")
+        if type(height) is not int or height < 0:
+            raise ValueError(f"{label}: invalid sample height")
+        if not isinstance(tip, str) or not re.fullmatch(r"[a-f0-9]{64}", tip):
+            raise ValueError(f"{label}: invalid sample tip")
+        current = seconds(sample.get("elapsed_seconds"))
+        if not previous <= current <= elapsed:
+            raise ValueError(f"{label}: inconsistent sample time")
+        previous = current
+        heights.add(height)
     final = samples[-1]
-    if final["height"] != finish["last_height"] or final["tip"] != finish["last_tip"]:
+    if final["height"] != finish["last_height"] or final["tip"] != finish.get("last_tip"):
         raise ValueError(f"{label}: inconsistent final tip")
-    if finish["distinct_heights"] < 2 or len({sample["height"] for sample in samples}) < 2:
-        raise ValueError(f"{label}: no observed block progression")
+    if len(heights) < 2 or len(heights) != finish["distinct_heights"]:
+        raise ValueError(f"{label}: inconsistent block progression")
+    if not all(isinstance(event.get("utc"), str) for event in (start, finish)):
+        raise ValueError(f"{label}: missing UTC timestamp")
     start_time = datetime.fromisoformat(start["utc"])
     finish_time = datetime.fromisoformat(finish["utc"])
     if start_time.tzinfo is None or finish_time.tzinfo is None:
         raise ValueError(f"{label}: UTC timestamps must include timezone")
     # Tolerate at most 30 minutes of wall-clock adjustments. This check is
     # supplementary to monotonic elapsed time recorded by the probe.
-    if (finish_time - start_time).total_seconds() < required - 1800:
-        raise ValueError(f"{label}: UTC interval below {minimum_hours}h gate")
+    if abs((finish_time - start_time).total_seconds() - elapsed) > 1800:
+        raise ValueError(f"{label}: UTC and elapsed duration disagree")
     return label, commit, final["height"], final["tip"], start_time, finish_time
 
 
@@ -143,7 +167,38 @@ def self_test() -> None:
         left.write_text(fixture("pc-a", 72, "d" * 64), encoding="utf-8")
         right.write_text(fixture("pc-b", 72, "d" * 64), encoding="utf-8")
         assert compare(left, right, 72) == (2, "d" * 64)
-    print("synthetic 4h/72h gates, tip mismatch, overlap checks passed")
+        # Each pair below would otherwise agree on the same final state.
+        def reject_change(index: int, changes: dict) -> None:
+            for path, label in ((left, "pc-a"), (right, "pc-b")):
+                events = [json.loads(line) for line in fixture(label, 4, "d" * 64).splitlines()]
+                events[index].update(changes)
+                path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+            try:
+                compare(left, right, 4)
+            except ValueError:
+                return
+            raise AssertionError(f"invalid evidence accepted at {index}: {changes}")
+
+        for index, changes in [
+            (-1, {"duration_reached": "false"}),
+            (-1, {"local_probe_passed": 1}),
+            (-1, {"binary_unchanged": "false"}),
+            (-1, {"counts_as_4h": "true"}),
+            (-1, {"counts_as_72h": True}),
+            (-1, {"elapsed_seconds": float("nan")}),
+            (0, {"duration_required_seconds": 72 * 3600}),
+            (-1, {"errors": False}),
+            (-1, {"distinct_heights": 3}),
+            (-1, {"host_label": "unrelated"}),
+            (0, {"utc": None}),
+            (1, {"elapsed_seconds": -1}),
+            (2, {"elapsed_seconds": 15000}),
+            (1, {"height": True}),
+            (1, {"tip": "invalid"}),
+            (1, {"height": -1}),
+        ]:
+            reject_change(index, changes)
+    print("synthetic 4h/72h gates, overlap, timing, types and sample consistency passed")
 
 
 def main() -> int:
