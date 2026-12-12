@@ -7,7 +7,6 @@ use std::{
     collections::HashSet,
     error::Error,
     fmt,
-    fmt::Write as _,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -127,6 +126,13 @@ pub fn save_snapshot_with_page_cache(
     result
 }
 
+fn set_block_filename(name: &mut String, id: &Hash256) {
+    name.clear();
+    id.append_hex(name);
+    name.push('.');
+    name.push_str(BLOCK_EXTENSION);
+}
+
 fn save_snapshot_inner(
     dir: &Path,
     chain: &AccountForkChain,
@@ -153,9 +159,7 @@ fn save_snapshot_inner(
     #[cfg(any(test, debug_assertions))]
     let mut new_block_objects = 0usize;
     for (block_id, block) in blocks {
-        block_name.clear();
-        write!(&mut block_name, "{block_id}.{BLOCK_EXTENSION}")
-            .expect("writing to a String cannot fail");
+        set_block_filename(&mut block_name, block_id);
         block_path.set_file_name(&block_name);
         // Do not follow symlinks at content-addressed paths: an immutable
         // block must be a regular file owned by the storage directory.
@@ -1022,9 +1026,7 @@ fn replay_index_blocks(
     let mut block_name = String::with_capacity(64 + 1 + BLOCK_EXTENSION.len());
     let mut block_path = dir.join(BLOCK_DIRECTORY).join("block.aretblk");
     for block_id in ids {
-        block_name.clear();
-        write!(&mut block_name, "{block_id}.{BLOCK_EXTENSION}")
-            .expect("writing to a String cannot fail");
+        set_block_filename(&mut block_name, block_id);
         block_path.set_file_name(&block_name);
         let encoded = read_bounded_limit(&block_path, MAX_ACCOUNT_BLOCK_BYTES)?;
         let block = AccountBlock::from_canonical_bytes(&encoded)?;
@@ -1195,6 +1197,25 @@ mod tests {
     use aretovus_core::{hash::Hash256, network::NetworkId};
     use std::sync::atomic::AtomicU64;
     static TEST_ID: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn block_filename_reuses_buffer_and_preserves_every_hex_digit() {
+        let mut name = String::with_capacity(64 + 1 + BLOCK_EXTENSION.len());
+        let initial = name.as_ptr();
+        for start in 0..=u8::MAX {
+            let bytes = std::array::from_fn(|i| start.wrapping_add(i as u8));
+            let id = Hash256::from_bytes(bytes);
+            use std::fmt::Write as _;
+            let mut expected = String::new();
+            for byte in bytes {
+                write!(expected, "{byte:02x}").unwrap();
+            }
+            set_block_filename(&mut name, &id);
+            assert_eq!(name, format!("{expected}.aretblk"));
+            assert_eq!(name.as_ptr(), initial);
+        }
+    }
+
     fn dir() -> PathBuf {
         std::env::temp_dir().join(format!(
             "aretovus-storage-{}-{}",

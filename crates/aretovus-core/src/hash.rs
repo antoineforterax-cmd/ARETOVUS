@@ -34,13 +34,18 @@ impl Hash256 {
 
     /// Représentation hexadécimale minuscule (64 caractères).
     pub fn to_hex(&self) -> String {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut out = String::with_capacity(HASH_LEN * 2);
+        self.append_hex(&mut out);
+        out
+    }
+
+    /// Ajoute les 64 caractères hexadécimaux au tampon sans effacer son contenu.
+    pub fn append_hex(&self, out: &mut String) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
         for byte in self.0 {
             out.push(HEX[usize::from(byte >> 4)] as char);
             out.push(HEX[usize::from(byte & 0x0f)] as char);
         }
-        out
     }
 }
 
@@ -191,6 +196,13 @@ mod tests {
         let a = tagged_hash(Domain::TxId, b"data");
         let b = tagged_hash(Domain::BlockHeader, b"data");
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn append_hex_preserves_existing_text() {
+        let mut text = String::from("prefix:");
+        Hash256::ZERO.append_hex(&mut text);
+        assert_eq!(text, format!("prefix:{}", "0".repeat(64)));
     }
 
     #[test]
