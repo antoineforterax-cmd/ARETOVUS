@@ -2164,6 +2164,79 @@ mod tests {
         fs::remove_dir_all(path).unwrap();
     }
 
+    // Exercise the real immutable writer without running its error cleanup.
+    // Process exit does not simulate loss of the operating system's disk cache.
+    #[test]
+    fn manifest_process_exit_recovers_and_retries() {
+        use std::process::{self, Command};
+
+        const STAGE: &str = "ARETOVUS_TEST_MANIFEST_EXIT";
+        if let Ok(stage) = std::env::var(STAGE) {
+            let bytes = fs::read("candidate.bin").unwrap();
+            let name = fs::read_to_string("candidate.name").unwrap();
+            let target = Path::new(&name);
+            assert_eq!(target.file_name(), Some(target.as_os_str()));
+            write_immutable_with_operations(
+                target,
+                &bytes,
+                MAX_SNAPSHOT_BYTES,
+                |file, data| {
+                    if stage == "partial" {
+                        file.write_all(&data[..data.len() / 2])?;
+                        process::exit(41);
+                    }
+                    file.write_all(data)
+                },
+                File::sync_all,
+                |source, dest| {
+                    if stage == "synced" {
+                        process::exit(42);
+                    }
+                    fs::rename(source, dest)?;
+                    process::exit(43);
+                },
+            )
+            .unwrap();
+            panic!("writer did not reach the requested interruption");
+        }
+
+        for (stage, code) in [("partial", 41), ("synced", 42), ("renamed", 43)] {
+            let path = dir();
+            fs::create_dir(&path).unwrap();
+            let mut original = chain();
+            let old_tip = original.tip_hash();
+            save_snapshot(&path, &original).unwrap();
+            let next = AccountBlock::build(NetworkId::Regtest, old_tip, 2, 0, Vec::new()).unwrap();
+            original.submit(next).unwrap();
+            let new_tip = original.tip_hash();
+            let manifest = save_snapshot(&path, &original).unwrap();
+            let name = manifest.file_name().unwrap().to_str().unwrap();
+            fs::write(path.join("candidate.name"), name).unwrap();
+            fs::rename(&manifest, path.join("candidate.bin")).unwrap();
+
+            let status = Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("tests::manifest_process_exit_recovers_and_retries")
+                .current_dir(&path)
+                .env(STAGE, stage)
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(code), "{stage}");
+            let load = || load_latest_snapshot(&path, AccountLedger::new(NetworkId::Regtest));
+            let recovered = load().unwrap();
+            let published = stage == "renamed";
+            assert_eq!(manifest.exists(), published);
+            assert_eq!(recovered.tip_hash(), if published { new_tip } else { old_tip });
+            assert_eq!(recovered.known_block_count(), if published { 2 } else { 1 });
+
+            save_snapshot(&path, &original).unwrap();
+            let retried = load().unwrap();
+            assert_eq!(retried.tip_hash(), new_tip);
+            assert_eq!(retried.known_block_count(), 2);
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+
     #[test]
     fn interrupted_v6_index_publication_recovers_then_retries() {
         let path = dir();
