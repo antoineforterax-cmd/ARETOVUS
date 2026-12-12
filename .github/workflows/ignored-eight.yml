@@ -1,0 +1,286 @@
+name: Eight opt-in checks at 883e581
+on:
+  push:
+    branches: [test/ignored-eight-883e581-20261212]
+    paths: ['.github/workflows/ignored-eight.yml']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  million:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 883e581dbdeca9ab692b0e1846227e2816d65ff8
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "883e581dbdeca9ab692b0e1846227e2816d65ff8"
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Persist and restore one million Regtest blocks
+        env:
+          ARETOVUS_MILLION_BLOCK_PROBE: "1"
+        run: |
+          set -euo pipefail
+          cargo test --release --locked -p aretovus-storage --lib tests::million_block_persistence_and_restart_probe -- --exact --ignored --nocapture 2>&1 | tee million.log
+          grep -F 'million-block probe: blocks=1000001 ' million.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' million.log
+  export-backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 883e581dbdeca9ab692b0e1846227e2816d65ff8
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "883e581dbdeca9ab692b0e1846227e2816d65ff8"
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Build test executable
+        run: cargo test --locked -p aretovus-storage --lib --no-run
+      - name: Produce portable backup and expected hashes
+        env:
+          ARETOVUS_CROSS_RUNNER_EXPORT_DIR: ${{ runner.temp }}/aretovus-transfer
+        run: |
+          set -euo pipefail
+          mkdir -p "$ARETOVUS_CROSS_RUNNER_EXPORT_DIR"
+          cargo test --locked -p aretovus-storage --lib tests::cross_runner_v6_backup_producer -- --exact --ignored --nocapture 2>&1 | tee cross-runner-export.log
+          grep -Fq 'test result: ok. 1 passed; 0 failed;' cross-runner-export.log
+          test -f "$ARETOVUS_CROSS_RUNNER_EXPORT_DIR/expected.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-v6-backup
+          path: ${{ runner.temp }}/aretovus-transfer/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cross-runner-export-log
+          path: cross-runner-export.log
+          retention-days: 14
+
+  import-and-reorganize:
+    needs: export-backup
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 883e581dbdeca9ab692b0e1846227e2816d65ff8
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "883e581dbdeca9ab692b0e1846227e2816d65ff8"
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable-v6-backup
+          path: ${{ runner.temp }}/aretovus-import
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Verify imported backup and reorganization
+        env:
+          ARETOVUS_CROSS_RUNNER_IMPORT_DIR: ${{ runner.temp }}/aretovus-import
+        run: |
+          set -euo pipefail
+          cargo test --locked -p aretovus-storage --lib tests::cross_runner_v6_backup_consumer -- --exact --ignored --nocapture 2>&1 | tee cross-runner-import.log
+          grep -Fq 'test result: ok. 1 passed; 0 failed;' cross-runner-import.log
+          grep -Fq 'cross-runner consumer: snapshot restored, side branch reorg and resave verified' cross-runner-import.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cross-runner-import-log
+          path: cross-runner-import.log
+          retention-days: 14
+  kernel-enospc-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 883e581dbdeca9ab692b0e1846227e2816d65ff8
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "883e581dbdeca9ab692b0e1846227e2816d65ff8"
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Compile the targeted regression before mounting tmpfs
+        run: cargo test --locked -p aretovus-storage --lib --no-run
+      - name: Fill isolated 32 MiB tmpfs, verify recovery and retry
+        run: |
+          set -euo pipefail
+          mountdir="$(mktemp -d)"
+          cleanup() {
+            if mountpoint -q "$mountdir"; then sudo umount "$mountdir"; fi
+            rmdir "$mountdir" || true
+          }
+          trap cleanup EXIT
+          sudo mount -t tmpfs -o size=32m,nosuid,nodev tmpfs "$mountdir"
+          sudo chown "$(id -u):$(id -g)" "$mountdir"
+          test "$(findmnt -n -o FSTYPE --target "$mountdir")" = "tmpfs"
+          test "$(findmnt -n -o TARGET --target "$mountdir")" = "$mountdir"
+          df -h "$mountdir"
+          ARETOVUS_ENOSPC_PROBE=1 ARETOVUS_ENOSPC_TEST_ROOT="$mountdir" \
+            cargo test --locked -p aretovus-storage --lib tests::genuine_enospc_tmpfs_preserves_recovery_and_retry \
+              -- --exact --ignored --nocapture 2>&1 | tee real-enospc-tmpfs.log
+          grep -Fq 'test result: ok. 1 passed; 0 failed;' real-enospc-tmpfs.log
+          grep -Fq 'real ENOSPC tmpfs: recovered prior tip and retried successfully' real-enospc-tmpfs.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-enospc-tmpfs-evidence
+          path: real-enospc-tmpfs.log
+          retention-days: 14
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 883e581dbdeca9ab692b0e1846227e2816d65ff8
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "883e581dbdeca9ab692b0e1846227e2816d65ff8"
+      - name: Installer Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Précompiler les tests hors des mesures CPU et mémoire
+        run: cargo test --locked -p aretovus-storage --lib --no-run
+      - name: Profiler 2048 puis 8192 blocs sur le même runner
+        env:
+          ARETOVUS_STORAGE_PROFILE: "1"
+          REQUESTED_BLOCKS: ""
+        run: |
+          set -euo pipefail
+          if [ -n "$REQUESTED_BLOCKS" ]; then
+            case "$REQUESTED_BLOCKS" in
+              *[!0-9]*|'') echo "Block count must be a decimal integer" >&2; exit 2 ;;
+            esac
+            if [ "$REQUESTED_BLOCKS" -lt 256 ] || [ "$REQUESTED_BLOCKS" -gt 32768 ]; then
+              echo "Allowed manual block counts: 256..32768" >&2
+              exit 2
+            fi
+            block_counts="$REQUESTED_BLOCKS"
+          else
+            if [ "$GITHUB_REF" = "refs/heads/test/storage-phase-profile-32768-20261031" ] || [ "$GITHUB_REF" = "refs/heads/perf/storage-dedup-retained-page-verification-20261031" ] || [ "$GITHUB_REF" = "refs/heads/perf/storage-p2p-io-accounting-20261031" ]; then
+              block_counts="8192 32768"
+            else
+              block_counts="2048 8192"
+            fi
+          fi
+          echo "Storage profile volumes: $block_counts"
+          for blocks in $block_counts; do
+            export ARETOVUS_STORAGE_PROFILE_BLOCKS="$blocks"
+            log="storage-profile-${blocks}.log"
+            echo "=== Starting $blocks-block storage profile ==="
+            /usr/bin/time -v cargo test --locked -p aretovus-storage --lib tests::repeated_snapshot_phase_profile_with_restart -- --exact --ignored --nocapture 2>&1 | tee "$log"
+            grep -Eq 'test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
+            grep -q 'storage phases:' "$log"
+            if [ "$GITHUB_REF" = refs/heads/perf/storage-p2p-io-accounting-20261031 ]; then
+              grep -q 'existing_block_metadata_checks=' "$log"
+              grep -q 'cache_page_hits=' "$log"
+              grep -q 'prune_page_seconds=' "$log"
+            fi
+            expected_saves=$(((blocks + 63) / 64))
+            grep -Eq "storage volume probe: height=${blocks} known_blocks=$((blocks + 1)) snapshot_calls=${expected_saves}([[:space:]]|$)" "$log"
+          done
+          {
+            echo '## Storage phase measurements (single runner, same commit)'
+            echo
+            for blocks in $block_counts; do
+              echo "### ${blocks} blocks"
+              echo 'Completed, restored and checked height, tip and block count.'
+              grep 'storage phases:' "storage-profile-${blocks}.log" | tail -1
+              grep 'storage volume probe:' "storage-profile-${blocks}.log" | tail -1
+              grep 'Maximum resident set size' "storage-profile-${blocks}.log" | tail -1
+              echo
+            done
+            echo 'Synthetic Regtest snapshots only; not network sync or a disk-failure test.'
+          } | tee storage-profile-summary.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: storage-phase-evidence
+          path: |
+            storage-profile-*.log
+            storage-profile-summary.md
+          retention-days: 14
+  p2p-volume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 883e581dbdeca9ab692b0e1846227e2816d65ff8
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "883e581dbdeca9ab692b0e1846227e2816d65ff8"
+      - name: Installer Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Mesurer le transfert TCP, la persistance par page et la reprise
+        env:
+          ARETOVUS_P2P_VOLUME_BLOCKS: "2048"
+          ARETOVUS_P2P_PROFILE: "1"
+        run: |
+          # A scale branch must not silently fall back to the 2048-block
+          # baseline if a workflow expression changes.
+          case "$GITHUB_REF" in
+            refs/heads/volume/p2p-scale-8192|refs/heads/volume/p2p-phase-profile-8192)
+              test "$ARETOVUS_P2P_VOLUME_BLOCKS" = 8192 ;;
+            refs/heads/volume/p2p-scale-16384)
+              test "$ARETOVUS_P2P_VOLUME_BLOCKS" = 16384 ;;
+            refs/heads/volume/p2p-scale-32768)
+              test "$ARETOVUS_P2P_VOLUME_BLOCKS" = 32768 ;;
+            refs/heads/volume/p2p-scale-65536)
+              test "$ARETOVUS_P2P_VOLUME_BLOCKS" = 65536 ;;
+            refs/heads/volume/p2p-scale-100001)
+              test "$ARETOVUS_P2P_VOLUME_BLOCKS" = 100001 ;;
+          esac
+          printf 'Selected P2P volume: %s blocks after genesis\n' "$ARETOVUS_P2P_VOLUME_BLOCKS"
+          /usr/bin/time -v cargo test --locked -p aretovus-node --lib p2p::tests::network_volume_tcp_sync_with_side_branch_and_disk_replay -- --exact --ignored --nocapture 2>&1 | tee p2p-volume-results.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -Eq 'test result: ok\. 1 passed; 0 failed; 0 ignored;' p2p-volume-results.log
+          grep -q 'p2p sync phases:' p2p-volume-results.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p2p-volume-evidence
+          path: p2p-volume-results.log
+          retention-days: 14
+  core-storage-volume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 883e581dbdeca9ab692b0e1846227e2816d65ff8
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "883e581dbdeca9ab692b0e1846227e2816d65ff8"
+      - name: Installer Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Cross 100,000 blocks, retain a side branch and restart from v6 storage
+        run: |
+          /usr/bin/time -v cargo test --locked -p aretovus-storage --lib tests::volume_above_100k_blocks_with_side_branch_and_restart -- --exact --ignored --nocapture 2>&1 | tee volume.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' volume.log
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 883e581dbdeca9ab692b0e1846227e2816d65ff8
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "883e581dbdeca9ab692b0e1846227e2816d65ff8"
+      - name: Installer Rust
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Métadonnées de reproduction
+        run: |
+          mkdir -p target/mempool-measurements
+          git rev-parse HEAD > target/mempool-measurements/commit.txt
+          rustc -Vv > target/mempool-measurements/rustc.txt
+          lscpu > target/mempool-measurements/cpu.txt
+      - name: Invariants et mesures release
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p aretovus-core --test mempool_benchmark measure_repeated_mempool_validation -- --exact --ignored --nocapture --test-threads=1 2>&1 | tee target/mempool-measurements/results.txt
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' target/mempool-measurements/results.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mempool-measurements
+          path: target/mempool-measurements/
+          retention-days: 14
