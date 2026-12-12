@@ -30,6 +30,19 @@ def cpu_seconds(pid: int) -> float:
     return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
 
+def sample_client(client: subprocess.Popen) -> tuple[int, float] | None:
+    try:
+        return resident_bytes(client.pid), cpu_seconds(client.pid)
+    except (FileNotFoundError, ProcessLookupError, RuntimeError) as error:
+        # Linux can release the address space before waitpid reports exit.
+        # Discard only an incomplete final sample from a confirmed exit.
+        try:
+            client.wait(timeout=0.1)
+        except subprocess.TimeoutExpired:
+            raise error from None
+        return None
+
+
 def verified_state(binary: Path, directory: Path) -> tuple[int, str]:
     result = subprocess.run(
         [str(binary), "testnet", "verify", "--data-dir", str(directory)],
@@ -109,17 +122,10 @@ def main() -> None:
                         samples = 0
                         try:
                             while client.poll() is None:
-                                # A short-lived sync can exit between poll()
-                                # and reading /proc. Do not mistake a zombie
-                                # without VmRSS for a node failure; only skip
-                                # the sample if the child actually exited.
-                                try:
-                                    sampled_rss = resident_bytes(client.pid)
-                                    sampled_cpu = cpu_seconds(client.pid)
-                                except (FileNotFoundError, RuntimeError):
-                                    if client.poll() is not None:
-                                        break
-                                    raise
+                                sample = sample_client(client)
+                                if sample is None:
+                                    break
+                                sampled_rss, sampled_cpu = sample
                                 client_rss_max = max(client_rss_max, sampled_rss)
                                 client_cpu_at_last = sampled_cpu
                                 server_rss_max = max(server_rss_max, resident_bytes(server.pid))

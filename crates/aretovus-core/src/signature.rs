@@ -333,6 +333,12 @@ mod tests {
     #[test]
     fn accepts_signature_for_canonical_signing_digest() {
         let (_, tx) = signed_transaction();
+        // Fixed Regtest v1 signature, independently reproduced with OpenSSL.
+        let expected = b"\xe8\x69\xf2\x40\x80\x1c\xf0\xff\xb2\x5a\x10\x52\xf6\xcd\x66\x57\
+                         \xe5\x21\x7f\x1c\xbd\x77\x70\x86\xb6\x4c\x4f\xc6\xf5\x4c\x65\xc5\
+                         \x09\x42\x36\xda\x26\x80\x76\x79\x82\x67\x83\x37\x10\x31\x4d\x67\
+                         \x73\xac\x38\xa2\xab\xc6\x9b\x4c\xb7\x7a\x27\x6c\x29\x06\x59\x04";
+        assert_eq!(tx.auth_data.as_slice(), expected);
         assert_eq!(verify_account_transaction(&tx), Ok(()));
     }
 

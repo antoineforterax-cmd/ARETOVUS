@@ -34,41 +34,69 @@ jobs:
             New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
             icacls.exe $dir /grant "*${sid}:(OI)(CI)RX"
             if ($LASTEXITCODE -ne 0) { throw 'Cannot grant control access' }
-            $env:ARETOVUS_ACL_FIXTURE = $dir
+            # Keep the probe script outside the directory with inheritable file writes.
+            $data = Join-Path $dir 'data'
+            New-Item -ItemType Directory -Path $data | Out-Null
+            icacls.exe $data /grant "*${sid}:(OI)(IO)W"
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot grant inherited writes for the control' }
+            $env:ARETOVUS_ACL_FIXTURE = $data
             cargo test --locked -p aretovus-wallet --test windows_acl_fixture -- --exact create_acl_fixture --ignored
             if ($LASTEXITCODE -ne 0) { throw 'Failed to prepare fixture' }
-            [IO.File]::WriteAllText((Join-Path $dir 'control.txt'), 'public')
+            $files = 'plain.aretkey','encrypted.aretkey','recovery.txt'
+            $before = @{}
+            foreach ($file in $files) {
+              $before[$file] = (Get-FileHash -LiteralPath (Join-Path $data $file) -Algorithm SHA256).Hash
+            }
+            $control = Join-Path $data 'control.txt'
+            [IO.File]::WriteAllText($control, 'public')
             $probe = @'
           $ErrorActionPreference = 'Stop'
           if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne '__SID__') { exit 10 }
           if ([IO.File]::ReadAllText('__DIR__\control.txt') -ne 'public') { exit 11 }
+          [IO.File]::AppendAllText('__DIR__\control.txt', '-written')
+          $denials = 0
           foreach ($file in 'plain.aretkey','encrypted.aretkey','recovery.txt') {
-            try {
-              $stream = [IO.File]::OpenRead((Join-Path '__DIR__' $file))
-              $stream.Dispose()
-              exit 12
-            } catch [UnauthorizedAccessException] {
-              continue
-            } catch {
-              exit 13
+            foreach ($access in [IO.FileAccess]::Read, [IO.FileAccess]::Write) {
+              try {
+                # Open existing files only. A successful write handle is itself a failure.
+                $stream = [IO.File]::Open((Join-Path '__DIR__' $file), [IO.FileMode]::Open, $access)
+                $stream.Dispose()
+                if ($access -eq [IO.FileAccess]::Read) { exit 12 }
+                exit 14
+              } catch [UnauthorizedAccessException] {
+                $denials++
+                continue
+              } catch {
+                exit 13
+              }
             }
           }
+          if ($denials -ne 6) { exit 15 }
           exit 0
           '@
-            $probe = $probe.Replace('__SID__', $sid).Replace('__DIR__', $dir)
+            $probe = $probe.Replace('__SID__', $sid).Replace('__DIR__', $data)
             # Keep the secondary logon command short and let the reader access
             # this script under the same inherited permissions as the control.
             [IO.File]::WriteAllText((Join-Path $dir 'reader.ps1'), $probe)
             $cred = [pscredential]::new("$env:COMPUTERNAME\$name", $secret)
             $child = Start-Process -FilePath "$PSHOME\powershell.exe" -Credential $cred -WindowStyle Hidden -WorkingDirectory $dir -ArgumentList "-NoProfile -NonInteractive -File .\reader.ps1" -Wait -PassThru
             if ($child.ExitCode -ne 0) { throw "Second reader failed with code $($child.ExitCode)" }
-            Write-Host 'Second SID read the control and was denied access to all three wallet files.'
+            if ([IO.File]::ReadAllText($control) -ne 'public-written') { throw 'Control write missing' }
+            foreach ($file in $files) {
+              $after = (Get-FileHash -LiteralPath (Join-Path $data $file) -Algorithm SHA256).Hash
+              if ($before[$file] -ne $after) { throw "Wallet fixture changed: $file" }
+            }
+            Write-Host 'Second SID read and wrote the control. Three read and three write denials. All three SHA256 hashes unchanged.'
           } finally {
             Remove-LocalUser -SID $user.SID
             $secret.Dispose()
-            foreach ($file in 'plain.aretkey','encrypted.aretkey','recovery.txt','control.txt','reader.ps1') {
-              $target = Join-Path $dir $file
+            foreach ($file in 'plain.aretkey','encrypted.aretkey','recovery.txt','control.txt') {
+              $target = Join-Path (Join-Path $dir 'data') $file
               if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target }
+            }
+            foreach ($entry in 'reader.ps1','data') {
+              $item = Join-Path $dir $entry
+              if (Test-Path -LiteralPath $item) { Remove-Item -LiteralPath $item }
             }
             if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir }
           }
