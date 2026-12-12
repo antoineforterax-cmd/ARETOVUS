@@ -156,3 +156,52 @@ fn cached_checks_preserve_state_and_reject_mutations() {
     let mut unfunded = AccountLedger::new(NetworkId::Testnet);
     assert!(unfunded.apply_transaction_cached(&txs[0]).is_err());
 }
+
+#[test]
+fn signed_batch_atomicity_under_load() {
+    use aretovus_core::state::StateError;
+
+    // Fixed sizes only. Keep the ordinary debug run small.
+    let batches = match std::env::var("ARETOVUS_SIGNED_LOAD") {
+        Ok(mode) if mode == "full" => 100,
+        Err(std::env::VarError::NotPresent) => 2,
+        _ => panic!("unexpected signed load mode"),
+    };
+    let width = if batches == 100 { 100 } else { 4 };
+    let count = batches * width;
+    let txs = transactions(count);
+    let mut ledger = funded(&txs[0]);
+    let units = |n| Amount::from_units(n).unwrap();
+    let mut fees = Amount::ZERO;
+
+    for batch in txs.chunks_exact(width) {
+        let before = ledger.clone();
+        let mut bad = batch.to_vec();
+        bad.last_mut().unwrap().auth_data[ML_DSA_65_PUBLIC_KEY_BYTES] ^= 1;
+        assert_eq!(
+            ledger.apply_batch(&bad),
+            Err(StateError::InvalidAuthorization)
+        );
+        assert_eq!(ledger, before);
+
+        let charged = ledger.apply_batch(batch).unwrap();
+        assert_eq!(charged, units(width as u64));
+        fees = fees.checked_add(charged).unwrap();
+        let committed = ledger.clone();
+        assert!(matches!(
+            ledger.apply_batch(batch),
+            Err(StateError::NonceMismatch { .. })
+        ));
+        assert_eq!(ledger, committed);
+    }
+
+    let sender = ledger.account(txs[0].sender);
+    let recipient = ledger.account(txs[0].recipient);
+    let n = count as u64;
+    assert_eq!(sender.next_nonce, n);
+    assert_eq!(sender.balance, units(100_000 - 6 * n));
+    assert_eq!(recipient.balance, units(5 * n));
+    assert_eq!(fees, units(n));
+    assert_eq!(ledger.total_issued(), units(100_000));
+    println!("signed load: accepted={n} invalid_batches={batches} replays={batches}");
+}
