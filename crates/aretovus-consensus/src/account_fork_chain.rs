@@ -688,6 +688,62 @@ mod tests {
     }
 
     #[test]
+    fn reorg_rejects_replayed_or_conflicting_spends_without_partial_commit() {
+        use aretovus_core::state::StateError;
+
+        let genesis = block(Hash256::ZERO, 1, vec![]);
+        let mut chain = AccountForkChain::new(genesis, 0, initial_state()).unwrap();
+        let root = chain.tip_hash();
+        let orphan = tx(0, 10, 10);
+        let orphan_id = orphan.txid().unwrap();
+        chain.submit(block(root, 2, vec![orphan.clone()])).unwrap();
+        let winner = tx(0, 11, 20);
+        let winner_id = winner.txid().unwrap();
+        let fork = block(root, 3, vec![winner]);
+        let fork_id = fork.header.hash().unwrap();
+        chain.submit(fork).unwrap();
+        chain.submit(block(fork_id, 4, vec![])).unwrap();
+        assert!(chain.canonical_transaction(orphan_id).is_none());
+        assert_eq!(chain.canonical_transaction(winner_id).unwrap().0, 1);
+
+        let tip = chain.tip_hash();
+        let before = chain.state().clone();
+        let count = chain.known_block_count();
+        let work = chain.chain_work();
+        let valid = tx(1, 12, 5);
+        let valid_id = valid.txid().unwrap();
+        // Both candidate blocks start with a valid spend. The second payment
+        // either replays the orphan or spends the first payment's nonce again.
+        for conflict in [orphan, tx(1, 13, 30)] {
+            let actual = conflict.nonce;
+            let candidate = block(tip, 5, vec![valid.clone(), conflict]);
+            let rejected_id = candidate.header.hash().unwrap();
+            let reason = StateError::NonceMismatch {
+                expected: 2,
+                actual,
+            };
+            let invalid = AccountBlockValidationError::State(reason);
+            assert_eq!(
+                chain.submit(candidate),
+                Err(AccountForkChainError::Validation(invalid))
+            );
+            assert_eq!(chain.state(), &before);
+            assert_eq!(chain.tip_hash(), tip);
+            assert_eq!(chain.chain_work(), work);
+            assert_eq!(chain.known_block_count(), count);
+            assert!(!chain.contains_block(rejected_id));
+            assert!(chain.canonical_transaction(valid_id).is_none());
+            assert!(chain.canonical_transaction(orphan_id).is_none());
+            assert_eq!(chain.canonical_transaction(winner_id).unwrap().0, 1);
+        }
+
+        chain.submit(block(tip, 5, vec![valid])).unwrap();
+        assert_eq!(chain.canonical_transaction(valid_id).unwrap().0, 3);
+        assert_eq!(chain.state().account(account(12)).balance.to_units(), 5);
+        assert_eq!(chain.state().total_issued().to_units(), 1_000);
+    }
+
+    #[test]
     fn retarget_is_enforced_and_canonical_work_is_tracked() {
         use crate::proof_of_work::{check_proof, mine_nonce};
         let params = DifficultyParams {

@@ -5,6 +5,12 @@ on:
       - ".github/workflows/c2-native-reorg-partitions.yml"
       - "scripts/testnet_partitions.py"
       - "scripts/testnet_reconnect.py"
+      - "scripts/testnet_smoke.py"
+      - "crates/aretovus-core/**"
+      - "crates/aretovus-storage/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - "crates/aretovus-node/**"
       - "crates/aretovus-consensus/**"
   push:
