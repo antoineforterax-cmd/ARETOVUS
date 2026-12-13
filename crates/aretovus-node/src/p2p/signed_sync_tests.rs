@@ -69,6 +69,7 @@ fn transfer(
     drop(stop);
     let (source, sessions) = server.join().unwrap();
     assert_eq!(result.unwrap(), expected);
+    assert!(sessions > 0, "sync did not contact the source");
     assert_eq!(receiver.tip_hash(), source.tip_hash());
     assert_eq!(receiver.state(), source.state());
     (source, sessions)
