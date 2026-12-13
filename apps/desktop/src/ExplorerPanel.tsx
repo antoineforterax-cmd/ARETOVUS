@@ -87,6 +87,9 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
     }
   }, [dataDir, page, verifiedTip, verifiedHeight]);
 
+  const found = page?.blocks.find(block => block.height === foundHeight);
+  const confirmations = page && found ? BigInt(page.chain_height) - BigInt(found.height) + 1n : 0n;
+
   return <section className="explorer">
     <div className="explorer-head">
       <div>
@@ -136,7 +139,11 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
         <span>Snapshot vérifié localement</span>
         <span>Hauteur {page.chain_height.toLocaleString("fr-FR")}</span>
       </div>
-      {foundHeight !== null && <p role="status">Bloc {foundHeight.toLocaleString("fr-FR")} trouvé dans le snapshot.</p>}
+      {found && <p role="status">{
+        `Bloc ${found.height.toLocaleString("fr-FR")} trouvé dans le snapshot. ` +
+        `${found.tx_count.toLocaleString("fr-FR")} transaction${found.tx_count > 1 ? "s" : ""}, ` +
+        `${confirmations.toLocaleString("fr-FR")} confirmation${confirmations > 1n ? "s" : ""}.`
+      }</p>}
       <div className="explorer-table-scroll">
         <table className="explorer-table">
           <thead><tr><th>Hauteur</th><th>Hash du bloc</th><th>Transactions</th><th>Timestamp (s)</th></tr></thead>

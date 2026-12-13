@@ -6,6 +6,7 @@ import sys
 import unittest
 
 import test_desktop_window as gui
+from signed_payment_fixture import check_proof
 
 
 class Process:
@@ -97,6 +98,18 @@ class EnvironmentContractTests(unittest.TestCase):
         self.assertNotIn("remote-debugging-port", uia[gui.WEBVIEW_ARGUMENTS])
 
 
+class SignedProofTests(unittest.TestCase):
+    def test_exact_identity_and_confirmation_count(self):
+        tx, block, tip = ("a" * 64, "b" * 64, "c" * 64)
+        line = (f"SPV verified: txid={tx} block_height=2 confirmations=2 "
+                f"block={block} tip_height=3 tip={tip}")
+        check_proof(line + "\r\n", tx, block, tip)
+        for bad in ("", line + "\n" + line, line.replace(tx, tip), line.replace(block, tx),
+                    line.replace(tip, block), line.replace("block_height=2", "block_height=3"),
+                    line.replace("tip_height=3", "tip_height=2"),
+                    line.replace("confirmations=2", "confirmations=1")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_proof(bad, tx, block, tip)
 
 
 if __name__ == "__main__":

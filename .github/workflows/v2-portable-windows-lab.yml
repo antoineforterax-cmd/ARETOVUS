@@ -5,6 +5,7 @@ on:
       - "apps/desktop/**"
       - ".github/workflows/v2-portable-windows-lab.yml"
       - "crates/aretovus-node/**"
+      - "crates/aretovus-wallet/**"
   push:
     branches: [feature/v2-portable-windows-lab-20261102]
 permissions:
@@ -75,6 +76,8 @@ jobs:
         run: cargo build --release --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
       - name: Build Rust testnet node and two read-only companions
         run: cargo build --workspace --locked -p aretovus-node --bin aretovus-node --bin aretovus-local-bridge --bin aretovus-explorer
+      - name: Build test-only CLI wallet outside the desktop archive
+        run: cargo build --locked -p aretovus-wallet --bin aretovus-wallet
       - name: Verify actual local native node and companions on disposable data
         run: >-
           python apps/desktop/scripts/test_native_integration.py
@@ -104,6 +107,7 @@ jobs:
         run: |
           python apps/desktop/scripts/test_desktop_window.py `
             --archive dist-windows/aretovus-desktop-Windows-lab-UNSIGNED.zip `
+            --wallet target/debug/aretovus-wallet.exe `
             --uia-script apps/desktop/scripts/test_webview_accessibility.ps1
       - name: Publish bounded synthetic GUI failure image for diagnosis
         if: failure()
