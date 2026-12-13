@@ -458,3 +458,26 @@ it("discards a delayed payment response after a same-height tip change", async (
   expect(host!.querySelector("table")).toBeNull();
   expect(host!.querySelector<HTMLButtonElement>(".explorer-tx-search button")!.disabled).toBe(false);
 });
+
+it("does not attribute an earlier miss or confirmation to the next pending lookup", async () => {
+  let resolve!: (value: unknown) => void;
+  vi.mocked(invoke)
+    .mockRejectedValueOnce({ schema_version: 1, code: "explorer_transaction_not_found" })
+    .mockImplementationOnce(() => new Promise(done => { resolve = done; }))
+    .mockRejectedValueOnce({ schema_version: 1, code: "explorer_transaction_not_found" });
+  await renderExplorer();
+  await enterTxid(FIRST_TIP);
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.querySelector('[role="alert"]')?.textContent).toContain("Transaction introuvable");
+  await enterTxid(FOREIGN_HASH);
+  expect(host!.querySelector('[role="alert"]')).toBeNull();
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.querySelector('[role="alert"]')).toBeNull();
+  await act(async () => resolve(paymentPage()));
+  expect(host!.querySelector('[role="status"]')?.textContent).toContain("2 confirmations");
+  await enterTxid(FIRST_TIP);
+  expect(host!.querySelector('[role="status"]')).toBeNull();
+  expect(host!.querySelector("tbody strong")).toBeNull();
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.querySelector('[role="alert"]')?.textContent).toContain("Transaction introuvable");
+});

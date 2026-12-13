@@ -50,6 +50,9 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
     const expectedGeneration = generation.current;
     busy.current = true;
     setLoading(true);
+    setError("");
+    setFoundHeight(null);
+    setPayment(null);
     try {
       let validated: CanonicalPage;
       let matchedHeight = targetHeight;
@@ -88,13 +91,10 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
         setPage(validated);
         setFoundHeight(matchedHeight);
         setPayment(matchedPayment);
-        setError("");
       }
     } catch (error) {
       if (expectedGeneration === generation.current) {
         setPage(null);
-        setPayment(null);
-        setFoundHeight(null);
         setError(nativeErrorMessage(error, "Lecture des blocs indisponible ou sommet modifié. Actualise le nœud, puis réessaie."));
       }
     } finally {
@@ -161,7 +161,14 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
         <input id={txInputId} type="text" value={txQuery}
           disabled={loading} autoComplete="off" autoCapitalize="none" spellCheck={false}
           aria-describedby={txHintId} aria-invalid={txQuery !== "" && !validTxid}
-          onChange={event => setTxQuery(event.target.value)} />
+          onChange={event => {
+            setTxQuery(event.target.value);
+            setError("");
+            if (payment) {
+              setFoundHeight(null);
+              setPayment(null);
+            }
+          }} />
         <button type="submit" disabled={!validTxid || loading}>Chercher par TXID</button>
       </div>
       <small id={txHintId}>Saisis les 64 caractères hexadécimaux du paiement. Seule la chaîne active du snapshot est consultée.</small>
