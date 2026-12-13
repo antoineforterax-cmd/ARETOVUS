@@ -4253,3 +4253,6 @@ mod admission_vector_tests {
         assert_eq!(count, 8);
     }
 }
+
+#[cfg(test)]
+mod signed_sync_tests;
