@@ -14,7 +14,8 @@ param(
     [string] $TestDataDir,
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^[a-f0-9]{64}$')]
-    [string] $TestBlockHash
+    [string] $TestBlockHash,
+    [switch] $SignedPayment
 )
 $ErrorActionPreference = "Stop"
 if (-not (Test-Path -LiteralPath $TestDataDir -PathType Container)) {
@@ -557,7 +558,15 @@ Activate-Button $search.Element
 $deadline = [DateTime]::UtcNow.AddSeconds(40)
 while ([DateTime]::UtcNow -lt $deadline) {
     $tree = Get-Elements $observed.Window
-    if ((Match-Name $tree "Bloc 1 trouv") -or (Match-Name $tree "Recherch")) {
+    if ($SignedPayment) {
+        # The on-screen status must come from the selected block, not the tip.
+        $match = $tree | Where-Object { $_.Name -cmatch '^Bloc 2 trouv. dans le snapshot\. 1 transaction, 2 confirmations\.$' }
+        if ($match) {
+            Write-Output "PASS: signed block 2 with 1 transaction and 2 confirmations"
+            Write-Output "PASS: WebView2 hash search located the real mined block"
+            exit 0
+        }
+    } elseif (Match-Name $tree "Bloc 1 trouv") {
         Write-Output "PASS: WebView2 hash search located the real mined block"
         exit 0
     }

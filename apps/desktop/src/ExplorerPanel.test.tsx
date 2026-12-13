@@ -380,3 +380,19 @@ it("discards a pending hash lookup after the verified snapshot changes", async (
   await clickExplorerButton("Chercher par hash");
   expect(host!.querySelector('[role="status"]')?.textContent).toContain("Bloc 24 trouvé");
 });
+
+it("counts the selected payment block itself and clears the result on a new tip", async () => {
+  const page = linkedPage(20);
+  page.blocks[3].tx_count = 1;
+  vi.mocked(invoke).mockResolvedValueOnce(page).mockResolvedValueOnce(page);
+  await renderExplorer();
+  await enterHash(page.blocks[3].hash);
+  await clickExplorerButton("Chercher par hash");
+  expect(host!.querySelector('[role="status"]')?.textContent)
+    .toBe("Bloc 23 trouvé dans le snapshot. 1 transaction, 2 confirmations.");
+  await searchHeight(24);
+  expect(host!.querySelector('[role="status"]')?.textContent)
+    .toBe("Bloc 24 trouvé dans le snapshot. 0 transaction, 1 confirmation.");
+  await renderExplorer(NEXT_TIP);
+  expect(host!.querySelector('[role="status"]')).toBeNull();
+});

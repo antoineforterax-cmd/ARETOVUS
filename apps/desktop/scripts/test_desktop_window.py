@@ -21,6 +21,7 @@ import time
 import zipfile
 
 import package_windows_lab as lab
+from signed_payment_fixture import create_payment
 
 EXPECTED_TITLE = "ARETOVUS — Node Desktop"
 WINDOW_TIMEOUT_SECONDS = 45
@@ -123,7 +124,8 @@ def wait_for_desktop_window(
     raise TimeoutError("No visible ARETOVUS desktop window before the bounded deadline")
 
 
-def smoke_archive(archive: Path, uia_script: Path | None = None) -> None:
+def smoke_archive(archive: Path, uia_script: Path | None = None,
+                  wallet: Path | None = None) -> None:
     if sys.platform != "win32":
         raise RuntimeError("Windows only: cannot substitute a Linux simulated GUI")
 
@@ -145,23 +147,30 @@ def smoke_archive(archive: Path, uia_script: Path | None = None) -> None:
         # Chromium accessibility, never a remote DevTools port or production flag.
         environment = sanitized_ci_environment(os.environ)
 
-        # On UIA-enabled CI, create a ONE-BLOCK real native testnet snapshot
-        # with the node CLI extracted from the same verified lab ZIP. No
-        # production keys, user data or P2P listeners are involved.
+        # The optional CLI wallet is a build-only test dependency outside the ZIP.
+        # Its disposable key and loopback server are gone before WebView starts.
+        if wallet is not None and uia_script is None:
+            raise ValueError("Signed payment check requires UI Automation")
         disposable_data = None
         if uia_script is not None:
             disposable_data = Path(temp) / "real native testnet snapshot with spaces"
             disposable_data.mkdir()
-            mined = subprocess.run(
-                [
-                    str(executables["aretovus-node.exe"]), "testnet", "mine",
-                    "--data-dir", str(disposable_data),
-                    "--miner", "11" * 32, "--count", "1",
-                ],
-                capture_output=True, check=False, timeout=100, env=environment,
-            )
-            if mined.returncode != 0:
-                raise RuntimeError("Failed to mine disposable testnet snapshot for WebView2 UI smoke")
+            if wallet is not None:
+                block_hash, tip = create_payment(
+                    executables["aretovus-node.exe"], wallet.resolve(strict=True),
+                    disposable_data, environment,
+                )
+            else:
+                mined = subprocess.run(
+                    [
+                        str(executables["aretovus-node.exe"]), "testnet", "mine",
+                        "--data-dir", str(disposable_data),
+                        "--miner", "11" * 32, "--count", "1",
+                    ],
+                    capture_output=True, check=False, timeout=100, env=environment,
+                )
+                if mined.returncode != 0:
+                    raise RuntimeError("Failed to mine disposable testnet snapshot for WebView2 UI smoke")
             verified = subprocess.run(
                 [
                     str(executables["aretovus-local-bridge.exe"]),
@@ -171,13 +180,15 @@ def smoke_archive(archive: Path, uia_script: Path | None = None) -> None:
                 capture_output=True, check=True, timeout=30, env=environment,
             )
             status = json.loads(verified.stdout)
-            block_hash = status.get("tip")
+            if wallet is None:
+                block_hash = tip = status.get("tip")
             if (
-                status.get("height") != 1
-                or not isinstance(block_hash, str)
-                or not re.fullmatch(r"[a-f0-9]{64}", block_hash)
+                status.get("height") != (3 if wallet else 1)
+                or status.get("tip") != tip
+                or not isinstance(tip, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", tip)
             ):
-                raise RuntimeError("Disposable snapshot did not return a valid height-one tip")
+                raise RuntimeError("Bridge status differs from expected testnet snapshot")
 
         diagnostic = Path(temp) / "desktop-stderr.log"
         with diagnostic.open("wb") as errors:
@@ -204,6 +215,7 @@ def smoke_archive(archive: Path, uia_script: Path | None = None) -> None:
                             "-TargetPid", str(proc.pid),
                             "-TestDataDir", str(disposable_data),
                             "-TestBlockHash", block_hash,
+                            *(["-SignedPayment"] if wallet else []),
                         ],
                         capture_output=True,
                         check=False,
@@ -215,6 +227,10 @@ def smoke_archive(archive: Path, uia_script: Path | None = None) -> None:
                         error_text = completed.stderr.decode("utf-8", errors="replace")[-1600:]
                         raise RuntimeError("Actual React/WebView2 UI Automation smoke failed: " + error_text)
                     output = completed.stdout.decode("utf-8", errors="replace")
+                    if wallet and "PASS: signed block 2 with 1 transaction and 2 confirmations" not in output:
+                        raise RuntimeError("Missing WebView2 proof of the signed payment block")
+                    if wallet:
+                        print("WebView2 verified the SPV block at height 2 with 1 transaction and 2 confirmations")
                     if (
                         "PASS: WebView2 React displayed real Rust snapshot" not in output
                         or "PASS: WebView2 hash search located the real mined block" not in output
@@ -253,8 +269,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--uia-script", type=Path, default=None)
+    parser.add_argument("--wallet", type=Path, help="Test-only CLI wallet, never shipped")
     args = parser.parse_args()
-    smoke_archive(args.archive.resolve(strict=True), args.uia_script)
+    smoke_archive(args.archive.resolve(strict=True), args.uia_script, args.wallet)
     return 0
 
 
