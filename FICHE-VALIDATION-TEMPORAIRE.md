@@ -231,7 +231,7 @@ Les 173 lignes suivantes reprennent les cases de la feuille de route #178 au 13 
 - [ ] **073 · GH + PC + 2PC** — Assistant snapshot de nœud après arrêt propre, checksum et test de restauration isolé.
 - [ ] **074 · GH + PC** — Récupération après panne disque/ENOSPC/renommage interrompu, permissions, kill et reboot, sans fausse réussite.
 - [ ] **075 · GH + PC** — Mode réparation en lecture seule, diagnostics exportables sans secrets, éventuel rollback explicite.
-- [ ] **076 · GH + PC** — Gestion de multiples réseaux/data dirs et migration de version **compatible seulement** ; ne jamais importer ancien AURORA silencieusement.
+- [ ] **076 · GH + PC** — Gestion de multiples réseaux/data dirs et migration de version **compatible seulement** ; ne jamais importer silencieusement des données de l’ancien protocole.
 - [ ] **077 · GH + PC** — Automatiser rotation journaux, quotas disque, limite RAM/CPU, crash reports opt-in sans PII.
 - [ ] **078 · GH + PC** — Tests adversariaux état local corrompu, index incomplet, snapshot manquant, page checksum faux.
 
