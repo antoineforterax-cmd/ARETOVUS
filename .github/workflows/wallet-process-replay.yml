@@ -1,0 +1,22 @@
+name: Wallet process replay
+on:
+  push:
+    branches: [test/wallet-process-replay-20261213]
+permissions:
+  contents: read
+jobs:
+  signed-payments:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - run: cargo build --release --locked -p aretovus-node -p aretovus-wallet
+      - name: Confirm payments from a cold node without its source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/test_signed_process_replay.py 2>&1 | tee result.log
+          grep -Fxq 'PASS senders=4 mined_payments=16 offline_starts=2 verified_proofs=32' result.log
