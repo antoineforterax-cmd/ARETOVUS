@@ -1,0 +1,37 @@
+name: signed-tcp-replay
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/signed-tcp-replay.yml"
+      - "crates/aretovus-node/src/p2p.rs"
+      - "crates/aretovus-node/src/p2p/**"
+      - "crates/aretovus-core/src/state.rs"
+      - "crates/aretovus-core/src/signature.rs"
+      - "crates/aretovus-consensus/src/account_*.rs"
+      - "crates/aretovus-storage/src/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  signed-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Transfer signed blocks, replay two snapshots and resync
+        shell: bash
+        env:
+          ARETOVUS_SIGNED_TCP: full
+          ARETOVUS_P2P_PROFILE: "1"
+        run: |
+          set -euo pipefail
+          case_name=p2p::signed_sync_tests::signed_tcp_replay_preserves_all_accounts
+          cargo test --release --locked -p aretovus-node --lib "$case_name" -- --exact --nocapture 2>&1 | tee signed-tcp.log
+          grep -Fxq 'signed TCP: senders=10 payments=10000 restores=2 reapplied=0' signed-tcp.log
+          grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' signed-tcp.log
