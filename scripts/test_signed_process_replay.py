@@ -48,7 +48,7 @@ def serve(directory, log):
 
 def account(peer, address):
     reply = run_wallet(WALLET, "account", "--node", peer, "--address", address)
-    m = re.search(r"address=([a-f0-9]{64}) pending_adjusted_balance=(\d+)\.(\d{8}) next_nonce=(\d+)", reply)
+    m = re.fullmatch(r"address=([a-f0-9]{64}) pending_adjusted_balance=(\d+)\.(\d{8}) next_nonce=(\d+)", reply.strip())
     require(m and m[1] == address, "account response missing or mismatched")
     return int(m[2]) * UNIT + int(m[3]), int(m[4])
 
@@ -66,8 +66,7 @@ def check_inclusion(proof, txid, height, block_tips, expected):
         f"SPV verified: txid={txid} block_height={height} confirmations={confirmations} "
         f"block={block_tips[height]} tip_height={expected['height']} tip={expected['tip']}"
     )
-    require([row for row in proof.splitlines() if row.startswith("SPV verified:")] == [line],
-            "proof differs from the mined transaction, block or tip")
+    require(proof.strip() == line, "proof differs from the mined transaction, block or tip")
 
 
 def main():
@@ -114,7 +113,7 @@ def main():
                 verify_accounts(peer, balances, PER_SENDER)
                 for txid, height in sorted(inclusions.items()):
                     status = run_wallet(WALLET, "status", "--node", peer, "--txid", txid)
-                    require("Confirmed" in status, "confirmation lost")
+                    require(status.strip() == "Confirmed", "confirmation lost")
                     proof = run_wallet(WALLET, "verify", "--node", peer, "--txid", txid,
                                        "--confirmations", "1")
                     check_inclusion(proof, txid, height, block_tips, expected)
