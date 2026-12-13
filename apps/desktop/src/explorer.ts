@@ -99,3 +99,22 @@ export function parseCanonicalPageByHash(
   if (!block || start !== block.height - block.height % limit) throw Error("invalid_hash_page");
   return { page, height: block.height };
 }
+
+export function parseCanonicalPageByTxid(
+  raw: unknown,
+  expectedTip: string,
+  txid: string,
+  limit: number,
+): { page: CanonicalPage; height: number; index: number } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !HEX.test(txid)) {
+    throw Error("invalid_transaction");
+  }
+  const match = (raw as Record<string, unknown>).transaction;
+  if (!match || typeof match !== "object" || Array.isArray(match)) throw Error("invalid_transaction");
+  const { txid: id, block_hash, index } = match as Record<string, unknown>;
+  if (id !== txid || typeof block_hash !== "string" || !safe(index)) throw Error("invalid_transaction");
+  const { page, height } = parseCanonicalPageByHash(raw, expectedTip, block_hash, limit);
+  const block = page.blocks[height - page.start];
+  if (!block || index >= block.tx_count) throw Error("invalid_transaction");
+  return { page, height, index };
+}

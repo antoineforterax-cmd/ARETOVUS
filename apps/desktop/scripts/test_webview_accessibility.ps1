@@ -15,6 +15,8 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^[a-f0-9]{64}$')]
     [string] $TestBlockHash,
+    [ValidatePattern('^[a-f0-9]{64}$')]
+    [string] $TestTxid,
     [switch] $SignedPayment
 )
 $ErrorActionPreference = "Stop"
@@ -564,7 +566,28 @@ while ([DateTime]::UtcNow -lt $deadline) {
         if ($match) {
             Write-Output "PASS: signed block 2 with 1 transaction and 2 confirmations"
             Write-Output "PASS: WebView2 hash search located the real mined block"
-            exit 0
+            if (-not $TestTxid) { throw "Missing signed payment ID" }
+            $label = "Identifiant de transaction (TXID)"
+            $txInput = Find-ByNameAndType $tree $label "ControlType.Edit"
+            Type-WithKeyboard $txInput.Element $TestTxid
+            $lookup = Wait-EnabledButton $observed.Window 8 $TestTxid "Chercher par TXID" $label
+            if ($null -eq $lookup) {
+                $txInput = Find-ByNameAndType (Get-Elements $observed.Window) $label "ControlType.Edit"
+                Set-InputValue $txInput.Element $TestTxid
+                $lookup = Wait-EnabledButton $observed.Window 8 $TestTxid "Chercher par TXID" $label
+            }
+            if ($null -eq $lookup) { throw "TXID search button unavailable" }
+            Activate-Button $lookup.Element
+            $txDeadline = [DateTime]::UtcNow.AddSeconds(40)
+            while ([DateTime]::UtcNow -lt $txDeadline) {
+                $tree = Get-Elements $observed.Window
+                if ($tree | Where-Object { $_.Name -ceq "Transaction 1 sur 1 du bloc 2, 2 confirmations." }) {
+                    Write-Output "PASS: WebView2 TXID matched signed payment in block 2 with 2 confirmations"
+                    exit 0
+                }
+                Start-Sleep -Milliseconds 350
+            }
+            throw "TXID did not resolve to the signed block"
         }
     } elseif (Match-Name $tree "Bloc 1 trouv") {
         Write-Output "PASS: WebView2 hash search located the real mined block"

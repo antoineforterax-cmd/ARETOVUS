@@ -125,6 +125,11 @@ fn validate_page(
 
 enum PageQuery<'a> {
     Start(u64),
+    Txid {
+        txid: &'a str,
+        expected_tip: &'a str,
+        expected_height: u64,
+    },
     Hash {
         block_hash: &'a str,
         expected_tip: &'a str,
@@ -168,6 +173,42 @@ fn validate_hash_page(
     Ok(normalized)
 }
 
+fn validate_tx_page(
+    page: &Value,
+    txid: &str,
+    expected_tip: &str,
+    expected_height: u64,
+    limit: usize,
+) -> Result<Value, NativeError> {
+    if page["status"] == "not_found" {
+        if validate_envelope(page, "not_found")? != (expected_tip, expected_height)
+            || hash(&page["txid"])? != txid
+            || page.as_object().is_none_or(|fields| fields.len() != 8)
+        {
+            return Err(InvalidExplorerResponse);
+        }
+        return Err(NativeError::ExplorerTransactionNotFound);
+    }
+    let found = &page["transaction"];
+    if hash(&found["txid"])? != txid {
+        return Err(InvalidExplorerResponse);
+    }
+    let block_hash = hash(&found["block_hash"])?;
+    let index = bounded_u64(&found["index"])?;
+    let mut verified = validate_hash_page(page, block_hash, expected_tip, expected_height, limit)?;
+    let block = verified["blocks"]
+        .as_array()
+        .ok_or(InvalidExplorerResponse)?
+        .iter()
+        .find(|block| block["hash"] == block_hash)
+        .ok_or(InvalidExplorerResponse)?;
+    if index >= bounded_u64(&block["tx_count"])? {
+        return Err(InvalidExplorerResponse);
+    }
+    verified["transaction"] = json!({"txid":txid, "block_hash":block_hash, "index":index});
+    Ok(verified)
+}
+
 fn read_page(data_dir: &str, query: PageQuery<'_>, limit: usize) -> Result<Value, NativeError> {
     let _lease = BridgeLease::acquire()?;
     if data_dir.is_empty()
@@ -185,6 +226,13 @@ fn read_page(data_dir: &str, query: PageQuery<'_>, limit: usize) -> Result<Value
             expected_height,
         } if is_hash(block_hash) && is_hash(expected_tip) && expected_height < JS_MAX_SAFE => {
             ("--hash", block_hash.to_owned())
+        }
+        PageQuery::Txid {
+            txid,
+            expected_tip,
+            expected_height,
+        } if is_hash(txid) && is_hash(expected_tip) && expected_height < JS_MAX_SAFE => {
+            ("--txid", txid.to_owned())
         }
         _ => return Err(NativeError::InvalidArguments),
     };
@@ -220,6 +268,11 @@ fn read_page(data_dir: &str, query: PageQuery<'_>, limit: usize) -> Result<Value
     })?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| InvalidExplorerResponse)?;
     match query {
+        PageQuery::Txid {
+            txid,
+            expected_tip,
+            expected_height,
+        } => validate_tx_page(&value, txid, expected_tip, expected_height, limit),
         PageQuery::Start(start) => validate_page(&value, start, limit),
         PageQuery::Hash {
             block_hash,
@@ -256,6 +309,30 @@ pub(crate) async fn read_canonical_page_by_hash(
             &data_dir,
             PageQuery::Hash {
                 block_hash: &block_hash,
+                expected_tip: &expected_tip,
+                expected_height,
+            },
+            limit,
+        )
+    })
+    .await
+    .map_err(|_| NativeError::ExplorerUnavailable.into_payload())?
+    .map_err(NativeError::into_payload)
+}
+
+#[tauri::command]
+pub(crate) async fn read_canonical_page_by_txid(
+    data_dir: String,
+    txid: String,
+    limit: usize,
+    expected_tip: String,
+    expected_height: u64,
+) -> Result<Value, Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_page(
+            &data_dir,
+            PageQuery::Txid {
+                txid: &txid,
                 expected_tip: &expected_tip,
                 expected_height,
             },
@@ -471,5 +548,46 @@ mod tests {
         }
         assert!(validate_page(&base, 0, 0).is_err());
         assert!(validate_page(&base, 0, 21).is_err());
+    }
+
+    #[test]
+    fn transaction_requires_bound_id_block_position_and_tip() {
+        let tip = "a".repeat(64);
+        let id = "b".repeat(64);
+        let mut page = sample();
+        page["blocks"][1]["tx_count"] = json!(2);
+        page["transaction"] = json!({"txid":id, "block_hash":tip, "index":1});
+        let validate = |p: &Value| validate_tx_page(p, &id, &tip, 1, 10);
+        assert_eq!(validate(&page).unwrap()["transaction"], page["transaction"]);
+        for (field, invalid) in [
+            ("index", json!(2)),
+            ("index", json!(-1)),
+            ("txid", json!(tip)),
+            ("block_hash", json!(id)),
+            ("block_hash", json!("0".repeat(64))),
+        ] {
+            let mut bad = page.clone();
+            bad["transaction"][field] = invalid;
+            assert_eq!(validate(&bad), Err(InvalidExplorerResponse));
+        }
+        let mut miss = json!({
+            "schema_version":1,"network":"testnet","status":"not_found",
+            "read_only":true,"source":"aretovus-native-explorer",
+            "chain_tip":tip,"chain_height":1,"txid":id
+        });
+        assert_eq!(
+            validate(&miss),
+            Err(NativeError::ExplorerTransactionNotFound)
+        );
+        for response in [&mut page, &mut miss] {
+            response["chain_tip"] = json!(id);
+            assert_eq!(validate(response), Err(InvalidExplorerResponse));
+            response["chain_tip"] = json!(tip);
+            response["chain_height"] = json!(2);
+            assert_eq!(validate(response), Err(InvalidExplorerResponse));
+        }
+        miss["chain_height"] = json!(1);
+        miss["txid"] = json!(tip);
+        assert_eq!(validate(&miss), Err(InvalidExplorerResponse));
     }
 }

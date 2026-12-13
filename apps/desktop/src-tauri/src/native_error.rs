@@ -13,6 +13,7 @@ pub(crate) enum NativeError {
     ExplorerTimeout,
     ExplorerFailed,
     ExplorerBlockNotFound,
+    ExplorerTransactionNotFound,
     InvalidExplorerResponse,
 }
 
@@ -32,6 +33,7 @@ impl NativeError {
             Self::ExplorerTimeout => "explorer_timeout",
             Self::ExplorerFailed => "explorer_failed",
             Self::ExplorerBlockNotFound => "explorer_block_not_found",
+            Self::ExplorerTransactionNotFound => "explorer_transaction_not_found",
             Self::InvalidExplorerResponse => "invalid_explorer_response",
         };
         json!({ "schema_version": 1, "code": code })

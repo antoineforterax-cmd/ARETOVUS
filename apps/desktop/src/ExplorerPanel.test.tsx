@@ -396,3 +396,65 @@ it("counts the selected payment block itself and clears the result on a new tip"
   await renderExplorer(NEXT_TIP);
   expect(host!.querySelector('[role="status"]')).toBeNull();
 });
+
+async function enterTxid(value: string) {
+  const input = host!.querySelector<HTMLInputElement>(".explorer-tx-search input")!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    setValue.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function paymentPage() {
+  const page = linkedPage(20);
+  page.blocks[3].tx_count = 2;
+  return { ...page, transaction: { txid: FOREIGN_HASH, block_hash: page.blocks[3].hash, index: 1 } };
+}
+
+it("binds a transaction to its own block and clears its confirmations after a reorg", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(paymentPage())
+    .mockRejectedValueOnce({ schema_version: 1, code: "explorer_transaction_not_found" });
+  await renderExplorer();
+  for (const invalid of ["", "g".repeat(64), FOREIGN_HASH.slice(1), FOREIGN_HASH + " "]) {
+    await enterTxid(invalid);
+    expect(host!.querySelector<HTMLButtonElement>(".explorer-tx-search button")!.disabled).toBe(true);
+  }
+  await enterTxid(FOREIGN_HASH.toUpperCase());
+  await clickExplorerButton("Chercher par TXID");
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("read_canonical_page_by_txid", {
+    dataDir: "testnet-a", txid: FOREIGN_HASH, expectedTip: FIRST_TIP, expectedHeight: CHAIN_HEIGHT, limit: 10,
+  });
+  expect(host!.querySelector('[role="status"]')?.textContent)
+    .toContain("Transaction 2 sur 2 du bloc 23, 2 confirmations.");
+  expect(host!.querySelector("tbody strong")?.closest("tr")?.textContent).toContain(paymentPage().transaction.block_hash);
+  await renderExplorer(NEXT_TIP);
+  expect(host!.querySelector('[role="status"]')).toBeNull();
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.querySelector('[role="alert"]')?.textContent).toContain("Transaction introuvable");
+  expect(host!.querySelector("table")).toBeNull();
+});
+
+it.each([{ txid: FIRST_TIP }, { block_hash: FIRST_TIP }, { index: 2 }, { index: -1 }, { index: "1" }])
+("rejects inconsistent transaction metadata %o", async invalid => {
+  const page = paymentPage();
+  vi.mocked(invoke).mockResolvedValueOnce({ ...page, transaction: { ...page.transaction, ...invalid } });
+  await renderExplorer();
+  await enterTxid(FOREIGN_HASH);
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.querySelector('[role="alert"]')).not.toBeNull();
+  expect(host!.querySelector("table")).toBeNull();
+});
+
+it("discards a delayed payment response after a same-height tip change", async () => {
+  let resolve!: (value: unknown) => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  await renderExplorer();
+  await enterTxid(FOREIGN_HASH);
+  await clickExplorerButton("Chercher par TXID");
+  await renderExplorer(NEXT_TIP);
+  await act(async () => resolve(paymentPage()));
+  expect(host!.querySelector('[role="status"]')).toBeNull();
+  expect(host!.querySelector("table")).toBeNull();
+  expect(host!.querySelector<HTMLButtonElement>(".explorer-tx-search button")!.disabled).toBe(false);
+});

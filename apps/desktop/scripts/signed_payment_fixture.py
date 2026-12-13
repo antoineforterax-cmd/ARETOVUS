@@ -22,7 +22,7 @@ def check_proof(output: str, txid: str, block: str, tip: str) -> None:
         raise ValueError("Wallet proof does not match the mined block and tip")
 
 
-def create_payment(node: Path, wallet: Path, data: Path, env: dict[str, str]) -> tuple[str, str]:
+def create_payment(node: Path, wallet: Path, data: Path, env: dict[str, str]) -> tuple[str, str, str]:
     def run(binary: Path, *args: str) -> str:
         result = subprocess.run(
             [str(binary), *args], env=env, stdin=subprocess.DEVNULL,
@@ -93,4 +93,4 @@ def create_payment(node: Path, wallet: Path, data: Path, env: dict[str, str]) ->
                 server.wait(timeout=5)
                 raise
     print("Signed fixture: wallet SPV verified one payment at height 2 with tip 3")
-    return block, tip
+    return block, tip, txid

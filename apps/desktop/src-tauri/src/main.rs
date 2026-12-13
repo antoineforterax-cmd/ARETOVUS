@@ -128,7 +128,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             read_node_status,
             explorer::read_canonical_page,
-            explorer::read_canonical_page_by_hash
+            explorer::read_canonical_page_by_hash,
+            explorer::read_canonical_page_by_txid
         ])
         .run(tauri::generate_context!())
         .expect("failed to run ARETOVUS Desktop Lab");
