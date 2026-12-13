@@ -27,6 +27,7 @@ struct Options {
 enum PageSelection {
     Start(u64),
     Hash(Hash256),
+    Txid(Hash256),
 }
 
 fn parse_hash(value: &str) -> Result<Hash256, &'static str> {
@@ -69,6 +70,13 @@ fn parse_options<I: Iterator<Item = std::ffi::OsString>>(args: I) -> Result<Opti
                 let raw = args.next().ok_or("invalid_arguments")?;
                 let value = raw.to_str().ok_or("invalid_hash")?;
                 selection = Some(PageSelection::Hash(parse_hash(value)?));
+            }
+            Some("--txid") if selection.is_none() => {
+                let raw = args.next().ok_or("invalid_arguments")?;
+                let value = raw.to_str().ok_or("invalid_txid")?;
+                selection = Some(PageSelection::Txid(
+                    parse_hash(value).map_err(|_| "invalid_txid")?,
+                ));
             }
             Some("--limit") if limit.is_none() => {
                 let raw = args.next().ok_or("invalid_arguments")?;
@@ -118,7 +126,18 @@ fn require_native_identity(chain: &AccountForkChain) -> Result<(), &'static str>
     Ok(())
 }
 
-fn render_page(chain: &AccountForkChain, start: u64, limit: usize) -> Result<String, &'static str> {
+struct TransactionMatch {
+    txid: Hash256,
+    block_hash: Hash256,
+    index: usize,
+}
+
+fn render_page(
+    chain: &AccountForkChain,
+    start: u64,
+    limit: usize,
+    transaction: Option<TransactionMatch>,
+) -> Result<String, &'static str> {
     let mut result = format!(
         "{{\"schema_version\":1,\"network\":\"testnet\",\"read_only\":true,\
          \"source\":\"aretovus-native-explorer\",\"status\":\"verified_local\",\
@@ -155,8 +174,29 @@ fn render_page(chain: &AccountForkChain, start: u64, limit: usize) -> Result<Str
     } else if let Some(next) = next {
         write!(result, "{next}").map_err(|_| "render_failed")?;
     }
+    if let Some(found) = transaction {
+        write!(
+            result,
+            ",\"transaction\":{{\"txid\":\"{}\",\"block_hash\":\"{}\",\"index\":{}}}",
+            found.txid, found.block_hash, found.index
+        )
+        .map_err(|_| "render_failed")?;
+    }
     result.push('}');
     Ok(result)
+}
+
+fn not_found(chain: &AccountForkChain, txid: Option<Hash256>) -> String {
+    let query = txid
+        .map(|id| format!(",\"txid\":\"{id}\""))
+        .unwrap_or_default();
+    format!(
+        "{{\"schema_version\":1,\"network\":\"testnet\",\"read_only\":true,\
+         \"source\":\"aretovus-native-explorer\",\"status\":\"not_found\",\
+         \"chain_tip\":\"{}\",\"chain_height\":{}{query}}}",
+        chain.tip_hash(),
+        chain.height()
+    )
 }
 
 fn render_selection(
@@ -167,22 +207,33 @@ fn render_selection(
     if !(1..=MAX_PAGE).contains(&limit) {
         return Err("invalid_limit");
     }
-    let start = match selection {
-        PageSelection::Start(start) => start,
+    let (start, transaction) = match selection {
+        PageSelection::Start(start) => (start, None),
         PageSelection::Hash(hash) => match chain.canonical_block_height(hash) {
-            Some(height) => height - height % limit as u64,
-            None => {
-                return Ok(format!(
-                    "{{\"schema_version\":1,\"network\":\"testnet\",\"read_only\":true,\
-                     \"source\":\"aretovus-native-explorer\",\"status\":\"not_found\",\
-                     \"chain_tip\":\"{}\",\"chain_height\":{}}}",
-                    chain.tip_hash(),
-                    chain.height()
-                ));
-            }
+            Some(height) => (height - height % limit as u64, None),
+            None => return Ok(not_found(chain, None)),
         },
+        PageSelection::Txid(txid) => {
+            let Some((height, index, block)) = chain.canonical_transaction(txid) else {
+                return Ok(not_found(chain, Some(txid)));
+            };
+            // Recompute the ID at the indexed position in the same verified snapshot.
+            let tx = block.transactions.get(index).ok_or("verification_failed")?;
+            if tx.txid().map_err(|_| "verification_failed")? != txid {
+                return Err("verification_failed");
+            }
+            let block_hash = block.header.hash().map_err(|_| "verification_failed")?;
+            (
+                height - height % limit as u64,
+                Some(TransactionMatch {
+                    txid,
+                    block_hash,
+                    index,
+                }),
+            )
+        }
     };
-    render_page(chain, start, limit)
+    render_page(chain, start, limit, transaction)
 }
 
 fn run() -> Result<String, &'static str> {
@@ -382,5 +433,95 @@ mod tests {
             render_selection(&chain, PageSelection::Hash(side_tip), 2),
             render_selection(&chain, PageSelection::Start(0), 2),
         );
+    }
+
+    #[test]
+    fn txid_selector_is_strict_and_exclusive() {
+        let id = "ab".repeat(HASH_LEN);
+        assert_eq!(
+            parse(&["--data-dir", ".", "--txid", &id]),
+            Ok((PageSelection::Txid(parse_hash(&id).unwrap()), 10))
+        );
+        let upper = id.to_uppercase();
+        for args in [
+            vec!["--txid", &id, "--hash", &id],
+            vec!["--start", "0", "--txid", &id],
+            vec!["--txid", &id, "--txid", &id],
+            vec!["--txid", &id[1..]],
+            vec!["--txid", &upper],
+            vec!["--txid"],
+        ] {
+            let mut options = vec!["--data-dir", "."];
+            options.extend(args);
+            assert!(parse(&options).is_err());
+        }
+    }
+
+    #[test]
+    fn signed_txid_disappears_when_its_block_leaves_the_active_chain() {
+        use aretovus_core::{
+            accounts::{
+                AccountTransaction, ML_DSA_65_PUBLIC_KEY_BYTES, POST_QUANTUM_ACCOUNT_TX_VERSION,
+                POST_QUANTUM_AUTH_BYTES,
+            },
+            amount::Amount,
+            signature::post_quantum_account_id,
+        };
+        use ml_dsa::{Keypair, MlDsa65, Signer, SigningKey};
+
+        let key = SigningKey::<MlDsa65>::from_seed(&ml_dsa::Seed::default());
+        let public = key.verifying_key().encode();
+        let sender = post_quantum_account_id(public.as_slice());
+        let mut chain = testnet_chain();
+        let time = chain.tip_timestamp();
+        let mine = |parent, timestamp, txs| {
+            let mut block = AccountBlock::build_with_miner(
+                NetworkId::Testnet,
+                parent,
+                timestamp,
+                0,
+                Some(sender),
+                txs,
+            )
+            .unwrap();
+            block.header.nonce =
+                mine_nonce(&block.header, TESTNET_INITIAL_BITS, 0, 100_000).unwrap();
+            block
+        };
+        chain
+            .submit(mine(chain.tip_hash(), time + 1, vec![]))
+            .unwrap();
+        let fork = chain.tip_hash();
+        let mut tx = AccountTransaction {
+            version: POST_QUANTUM_ACCOUNT_TX_VERSION,
+            network: NetworkId::Testnet,
+            sender,
+            nonce: 0,
+            recipient: AccountId([0x43; 32]),
+            amount: Amount::from_units(10).unwrap(),
+            fee: Amount::from_units(3).unwrap(),
+            auth_data: vec![0; POST_QUANTUM_AUTH_BYTES],
+        };
+        tx.auth_data[..ML_DSA_65_PUBLIC_KEY_BYTES].copy_from_slice(public.as_slice());
+        let signature = key.sign(tx.signing_digest().unwrap().as_bytes()).encode();
+        tx.auth_data[ML_DSA_65_PUBLIC_KEY_BYTES..].copy_from_slice(signature.as_slice());
+        let id = tx.txid().unwrap();
+        chain.submit(mine(fork, time + 2, vec![tx])).unwrap();
+        let old = chain.tip_hash();
+        let page = render_selection(&chain, PageSelection::Txid(id), 2).unwrap();
+        assert!(page.contains("\"start\":2,"));
+        assert!(page.contains(&format!(
+            "\"transaction\":{{\"txid\":\"{id}\",\"block_hash\":\"{old}\",\"index\":0}}"
+        )));
+        let other = mine(fork, time + 3, vec![]);
+        let parent = other.header.hash().unwrap();
+        chain.submit(other).unwrap();
+        chain.submit(mine(parent, time + 4, vec![])).unwrap();
+        assert!(chain.contains_block(old));
+        let miss = render_selection(&chain, PageSelection::Txid(id), 2).unwrap();
+        assert!(miss.contains("\"status\":\"not_found\""));
+        assert!(miss.contains(&format!("\"txid\":\"{id}\"")));
+        assert!(miss.contains(&format!("\"chain_tip\":\"{}\"", chain.tip_hash())));
+        assert!(!miss.contains("\"blocks\""));
     }
 }

@@ -1,6 +1,6 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { parseCanonicalPage, parseCanonicalPageByHash, type CanonicalPage } from "./explorer";
+import { parseCanonicalPage, parseCanonicalPageByHash, parseCanonicalPageByTxid, type CanonicalPage } from "./explorer";
 import { nativeErrorMessage } from "./nativeErrors";
 import type { VerifiedNodeStatus } from "./status";
 
@@ -16,6 +16,8 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
   const [page, setPage] = useState<CanonicalPage | null>(null);
   const [heightQuery, setHeightQuery] = useState("");
   const [hashQuery, setHashQuery] = useState("");
+  const [txQuery, setTxQuery] = useState("");
+  const [payment, setPayment] = useState<{ txid: string; index: number } | null>(null);
   const [foundHeight, setFoundHeight] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -25,10 +27,13 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
   const heightHintId = useId();
   const hashInputId = useId();
   const hashHintId = useId();
+  const txInputId = useId();
+  const txHintId = useId();
   const hasSnapshot = !!dataDir && !!verifiedTip && verifiedHeight !== undefined;
   const enteredHeight = /^[0-9]{1,16}$/.test(heightQuery) ? Number(heightQuery) : NaN;
   const validHeight = verifiedHeight !== undefined && Number.isSafeInteger(enteredHeight)
     && enteredHeight <= verifiedHeight;
+  const validTxid = /^[0-9a-fA-F]{64}$/.test(txQuery);
   const validHash = /^[0-9a-fA-F]{64}$/.test(hashQuery);
 
   useLayoutEffect(() => {
@@ -36,30 +41,43 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
     generation.current++;
     setPage(null);
     setFoundHeight(null);
+    setPayment(null);
     setError("");
   }, [dataDir, verifiedTip, verifiedHeight]);
 
-  const load = useCallback(async (startOrHash: number | string, targetHeight: number | null = null) => {
+  const load = useCallback(async (query: number | string | { txid: string }, targetHeight: number | null = null) => {
     if (!verifiedTip || verifiedHeight === undefined || !dataDir || busy.current) return;
     const expectedGeneration = generation.current;
     busy.current = true;
     setLoading(true);
+    setError("");
+    setFoundHeight(null);
+    setPayment(null);
     try {
       let validated: CanonicalPage;
       let matchedHeight = targetHeight;
-      if (typeof startOrHash === "string") {
+      let matchedPayment: typeof payment = null;
+      if (typeof query === "object") {
+        const raw = await invoke<unknown>("read_canonical_page_by_txid", {
+          dataDir, txid: query.txid, limit: LIMIT, expectedTip: verifiedTip, expectedHeight: verifiedHeight,
+        });
+        const result = parseCanonicalPageByTxid(raw, verifiedTip, query.txid, LIMIT);
+        validated = result.page;
+        matchedHeight = result.height;
+        matchedPayment = { txid: query.txid, index: result.index };
+      } else if (typeof query === "string") {
         const raw = await invoke<unknown>("read_canonical_page_by_hash", {
-          dataDir, blockHash: startOrHash, limit: LIMIT, expectedTip: verifiedTip,
+          dataDir, blockHash: query, limit: LIMIT, expectedTip: verifiedTip,
           expectedHeight: verifiedHeight,
         });
-        const result = parseCanonicalPageByHash(raw, verifiedTip, startOrHash, LIMIT);
+        const result = parseCanonicalPageByHash(raw, verifiedTip, query, LIMIT);
         validated = result.page;
         matchedHeight = result.height;
       } else {
         const raw = await invoke<unknown>("read_canonical_page", {
-          dataDir, start: startOrHash, limit: LIMIT,
+          dataDir, start: query, limit: LIMIT,
         });
-        validated = parseCanonicalPage(raw, verifiedTip, startOrHash, LIMIT);
+        validated = parseCanonicalPage(raw, verifiedTip, query, LIMIT);
       }
       if (validated.chain_height !== verifiedHeight) throw new Error("snapshot_height_mismatch");
       if (expectedGeneration === generation.current) {
@@ -72,7 +90,7 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
         }
         setPage(validated);
         setFoundHeight(matchedHeight);
-        setError("");
+        setPayment(matchedPayment);
       }
     } catch (error) {
       if (expectedGeneration === generation.current) {
@@ -133,15 +151,40 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
       </div>
       <small id={hashHintId}>Saisis le hash complet du bloc en 64 caractères hexadécimaux.</small>
     </form>}
+    {hasSnapshot && <form className="explorer-search explorer-tx-search" onSubmit={event => {
+      event.preventDefault();
+      if (!validTxid || loading) return;
+      void load({ txid: txQuery.toLowerCase() });
+    }}>
+      <label htmlFor={txInputId}>Identifiant de transaction (TXID)</label>
+      <div className="formline">
+        <input id={txInputId} type="text" value={txQuery}
+          disabled={loading} autoComplete="off" autoCapitalize="none" spellCheck={false}
+          aria-describedby={txHintId} aria-invalid={txQuery !== "" && !validTxid}
+          onChange={event => {
+            setTxQuery(event.target.value);
+            setError("");
+            if (payment) {
+              setFoundHeight(null);
+              setPayment(null);
+            }
+          }} />
+        <button type="submit" disabled={!validTxid || loading}>Chercher par TXID</button>
+      </div>
+      <small id={txHintId}>Saisis les 64 caractères hexadécimaux du paiement. Seule la chaîne active du snapshot est consultée.</small>
+    </form>}
     {error && <p className="warning" role="alert">{error}</p>}
     {page && <>
       <div className="explorer-meta">
         <span>Snapshot vérifié localement</span>
         <span>Hauteur {page.chain_height.toLocaleString("fr-FR")}</span>
       </div>
+      {found && payment && <p>TXID recherché <code className="explorer-payment-id">{payment.txid}</code></p>}
       {found && <p role="status">{
-        `Bloc ${found.height.toLocaleString("fr-FR")} trouvé dans le snapshot. ` +
-        `${found.tx_count.toLocaleString("fr-FR")} transaction${found.tx_count > 1 ? "s" : ""}, ` +
+        (payment
+          ? `Transaction ${(payment.index + 1).toLocaleString("fr-FR")} sur ${found.tx_count.toLocaleString("fr-FR")} du bloc ${found.height.toLocaleString("fr-FR")}, `
+          : `Bloc ${found.height.toLocaleString("fr-FR")} trouvé dans le snapshot. ` +
+            `${found.tx_count.toLocaleString("fr-FR")} transaction${found.tx_count > 1 ? "s" : ""}, `) +
         `${confirmations.toLocaleString("fr-FR")} confirmation${confirmations > 1n ? "s" : ""}.`
       }</p>}
       <div className="explorer-table-scroll">

@@ -156,7 +156,7 @@ def smoke_archive(archive: Path, uia_script: Path | None = None,
             disposable_data = Path(temp) / "real native testnet snapshot with spaces"
             disposable_data.mkdir()
             if wallet is not None:
-                block_hash, tip = create_payment(
+                block_hash, tip, txid = create_payment(
                     executables["aretovus-node.exe"], wallet.resolve(strict=True),
                     disposable_data, environment,
                 )
@@ -215,7 +215,7 @@ def smoke_archive(archive: Path, uia_script: Path | None = None,
                             "-TargetPid", str(proc.pid),
                             "-TestDataDir", str(disposable_data),
                             "-TestBlockHash", block_hash,
-                            *(["-SignedPayment"] if wallet else []),
+                            *(["-SignedPayment", "-TestTxid", txid] if wallet else []),
                         ],
                         capture_output=True,
                         check=False,
@@ -230,6 +230,9 @@ def smoke_archive(archive: Path, uia_script: Path | None = None,
                     if wallet and "PASS: signed block 2 with 1 transaction and 2 confirmations" not in output:
                         raise RuntimeError("Missing WebView2 proof of the signed payment block")
                     if wallet:
+                        if "PASS: WebView2 TXID matched signed payment in block 2 with 2 confirmations" not in output:
+                            raise RuntimeError("Missing WebView2 transaction lookup proof")
+                        print("WebView2 TXID matched signed payment in block 2 with 2 confirmations")
                         print("WebView2 verified the SPV block at height 2 with 1 transaction and 2 confirmations")
                     if (
                         "PASS: WebView2 React displayed real Rust snapshot" not in output
