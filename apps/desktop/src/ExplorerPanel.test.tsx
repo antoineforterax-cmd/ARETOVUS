@@ -481,3 +481,157 @@ it("does not attribute an earlier miss or confirmation to the next pending looku
   await clickExplorerButton("Chercher par TXID");
   expect(host!.querySelector('[role="alert"]')?.textContent).toContain("Transaction introuvable");
 });
+
+async function findFirstPayment() {
+  vi.mocked(invoke).mockResolvedValueOnce(paymentPage());
+  await renderExplorer();
+  await enterTxid(FOREIGN_HASH);
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.querySelector('[role="status"]')?.textContent).toContain("2 confirmations");
+}
+
+it("rechecks manually after a new tip and distinguishes a different block at the same height", async () => {
+  await findFirstPayment();
+  await renderExplorer(NEXT_TIP);
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(host!.textContent).toContain("Sommet modifié");
+  expect(host!.textContent).not.toContain("2 confirmations");
+  const changed = paymentPage();
+  changed.chain_tip = changed.blocks[4].hash = NEXT_TIP;
+  changed.transaction.block_hash = changed.blocks[3].hash = changed.blocks[4].parent = "c".repeat(64);
+  vi.mocked(invoke).mockResolvedValueOnce(changed);
+  await clickExplorerButton("Chercher par TXID");
+  expect(invoke).toHaveBeenLastCalledWith("read_canonical_page_by_txid", {
+    dataDir: "testnet-a", txid: FOREIGN_HASH, expectedTip: NEXT_TIP, expectedHeight: CHAIN_HEIGHT, limit: 10,
+  });
+  expect(host!.textContent).toContain("Paiement retrouvé dans un autre bloc");
+  expect(host!.textContent).not.toContain("Sommet modifié");
+  expect(host!.querySelector('[role="status"]')?.textContent).toContain("2 confirmations");
+});
+
+it("does not report a moved payment when only the tip changed", async () => {
+  await findFirstPayment();
+  await renderExplorer(NEXT_TIP);
+  const same = paymentPage();
+  same.chain_tip = same.blocks[4].hash = NEXT_TIP;
+  vi.mocked(invoke).mockResolvedValueOnce(same);
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.textContent).not.toContain("autre bloc");
+  expect(host!.textContent).not.toContain("Sommet modifié");
+  expect(host!.querySelector('[role="status"]')?.textContent).toContain("2 confirmations");
+});
+
+it("only withdraws prior confirmations after a bound miss, never on a timeout or malformed error", async () => {
+  await findFirstPayment();
+  await renderExplorer(NEXT_TIP);
+  for (const error of [
+    { schema_version: 1, code: "explorer_timeout" },
+    { schema_version: 1, code: "explorer_transaction_not_found", extra: true },
+    "explorer_transaction_not_found",
+  ]) {
+    vi.mocked(invoke).mockRejectedValueOnce(error);
+    await clickExplorerButton("Chercher par TXID");
+    expect(host!.querySelector('[role="alert"]')?.textContent).not.toContain("Transaction introuvable");
+    expect(host!.textContent).not.toContain("confirmations retirées");
+    expect(host!.querySelector('[role="status"]')).toBeNull();
+  }
+  vi.mocked(invoke).mockRejectedValueOnce({ schema_version: 1, code: "explorer_transaction_not_found" });
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.querySelector('[role="alert"]')?.textContent).toContain("confirmations retirées");
+  expect(host!.textContent).not.toContain("2 confirmations");
+  await enterTxid(FIRST_TIP);
+  expect(host!.textContent).not.toContain("confirmations retirées");
+  expect(host!.textContent).not.toContain("Sommet modifié");
+});
+
+it("discards a delayed miss if the tip changes again during recheck", async () => {
+  await findFirstPayment();
+  await renderExplorer(NEXT_TIP);
+  let reject!: (reason: unknown) => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+  await clickExplorerButton("Chercher par TXID");
+  await renderExplorer("d".repeat(64));
+  await act(async () => reject({ schema_version: 1, code: "explorer_transaction_not_found" }));
+  expect(host!.querySelector('[role="alert"]')).toBeNull();
+  expect(host!.textContent).toContain("Sommet modifié");
+  expect(host!.textContent).not.toContain("2 confirmations");
+});
+
+it("forgets the prior payment on disconnect or directory change", async () => {
+  await findFirstPayment();
+  await act(async () => root!.render(<ExplorerPanel dataDir="testnet-b" snapshot={{ tip: NEXT_TIP, height: CHAIN_HEIGHT }} />));
+  expect(host!.textContent).not.toContain("Sommet modifié");
+  expect(host!.querySelector<HTMLInputElement>(".explorer-tx-search input")!.value).toBe("");
+  await findFirstPayment();
+  await act(async () => root!.render(<ExplorerPanel dataDir="testnet-a" snapshot={null} />));
+  await renderExplorer(NEXT_TIP);
+  expect(host!.textContent).not.toContain("Sommet modifié");
+  expect(host!.querySelector<HTMLInputElement>(".explorer-tx-search input")!.value).toBe("");
+});
+
+it("rejects contradictory transaction positions and misses under an unchanged tip", async () => {
+  await findFirstPayment();
+  const changed = paymentPage();
+  changed.transaction.index = 0;
+  vi.mocked(invoke).mockResolvedValueOnce(changed)
+    .mockRejectedValueOnce({ schema_version: 1, code: "explorer_transaction_not_found" });
+  for (let i = 0; i < 2; i++) {
+    await clickExplorerButton("Chercher par TXID");
+    expect(host!.querySelector('[role="status"]')).toBeNull();
+    expect(host!.querySelector('[role="alert"]')?.textContent).toContain("incohérente");
+    expect(host!.textContent).not.toContain("confirmations retirées");
+  }
+});
+
+it("recomputes depth from the verified page after re-inclusion at the new tip", async () => {
+  await findFirstPayment();
+  await renderExplorer(NEXT_TIP);
+  const next = linkedPage(20, NEXT_TIP);
+  next.blocks[3].hash = next.blocks[4].parent = "c".repeat(64);
+  next.blocks[4].tx_count = 1;
+  vi.mocked(invoke).mockResolvedValueOnce({
+    ...next, transaction: { txid: FOREIGN_HASH, block_hash: NEXT_TIP, index: 0 },
+  });
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.textContent).toContain("Paiement retrouvé dans un autre bloc");
+  expect(host!.querySelector('[role="status"]')?.textContent).toBe("Transaction 1 sur 1 du bloc 24, 1 confirmation.");
+  expect(host!.textContent).not.toContain("2 confirmations");
+});
+
+it("rejects a moved transaction when its old block is still on the returned chain", async () => {
+  await findFirstPayment();
+  await renderExplorer(NEXT_TIP);
+  const next = linkedPage(20, NEXT_TIP);
+  next.blocks[4].tx_count = 1;
+  vi.mocked(invoke).mockResolvedValueOnce({
+    ...next, transaction: { txid: FOREIGN_HASH, block_hash: NEXT_TIP, index: 0 },
+  });
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.querySelector('[role="alert"]')?.textContent).toContain("incohérente");
+  expect(host!.querySelector('[role="status"]')).toBeNull();
+  expect(host!.querySelector("table")).toBeNull();
+});
+
+it("rejects changed transaction counts for an unchanged block on a new tip", async () => {
+  await findFirstPayment();
+  await renderExplorer(NEXT_TIP);
+  const response = paymentPage();
+  response.chain_tip = response.blocks[4].hash = NEXT_TIP;
+  response.blocks[3].tx_count++;
+  vi.mocked(invoke).mockResolvedValueOnce(response);
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.querySelector('[role="alert"]')?.textContent).toContain("incohérente");
+  expect(host!.querySelector('[role="status"]')).toBeNull();
+});
+
+it("rejects a miss if the new tip is the previously verified payment block", async () => {
+  await findFirstPayment();
+  const old = paymentPage().blocks[3];
+  await act(async () => root!.render(
+    <ExplorerPanel dataDir="testnet-a" snapshot={{ tip: old.hash, height: old.height }} />,
+  ));
+  vi.mocked(invoke).mockRejectedValueOnce({ schema_version: 1, code: "explorer_transaction_not_found" });
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.querySelector('[role="alert"]')?.textContent).toContain("incohérente");
+  expect(host!.textContent).not.toContain("confirmations retirées");
+});
