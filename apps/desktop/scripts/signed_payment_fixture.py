@@ -48,6 +48,8 @@ def local_peer(node: Path, data: str, env: dict[str, str]):
             raise TimeoutError("Disposable node did not start")
 
         yield peer
+        if server.poll() is not None:
+            raise RuntimeError("Disposable node exited unexpectedly")
     finally:
         if server.poll() is None:
             server.terminate()
@@ -98,8 +100,6 @@ def create_payment(node: Path, wallet: Path, data: Path, env: dict[str, str]) ->
             tip = mine(3, 0)
             proof = run(wallet, "verify", "--node", peer, "--txid", txid, "--confirmations", "2")
             check_proof(proof, txid, block, tip)
-            if server.poll() is not None:
-                raise RuntimeError("Disposable node exited unexpectedly")
     print("Signed fixture: wallet SPV verified one payment at height 2 with tip 3")
     return block, tip, txid
 

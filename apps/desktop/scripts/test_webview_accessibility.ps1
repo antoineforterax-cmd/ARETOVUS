@@ -452,6 +452,10 @@ function Activate-Button($buttonElement) {
 }
 
 $observed = Wait-ReactTree
+$application = Get-AppWindow
+$handle = [long]$application.Current.NativeWindowHandle
+if ($handle -eq 0) { throw "Missing application window handle" }
+Write-Output "WINDOW_HANDLE=$handle"
 $tree = $observed.Tree
 if ($ReplacementTip) {
     if (-not $SignedPayment -or -not $TestTxid) { throw "Missing payment reference" }

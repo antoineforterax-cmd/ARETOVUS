@@ -248,9 +248,13 @@ def smoke_archive(archive: Path, uia_script: Path | None = None,
                             capture_output=True, timeout=220, cwd=folder, env=environment,
                         )
                         marker = "PASS: same window withdrew confirmations and cleared recipient history after sync"
-                        if recheck.returncode or marker not in recheck.stdout.decode("utf-8", errors="replace").splitlines():
+                        after = recheck.stdout.decode("utf-8", errors="replace")
+                        handles = re.findall(r"(?m)^WINDOW_HANDLE=(-?[1-9][0-9]*)\r?$", output)
+                        if recheck.returncode or marker not in after.splitlines():
                             details = recheck.stderr.decode("utf-8", errors="replace")[-1200:]
                             raise RuntimeError("Missing Windows reorganization evidence " + details)
+                        if len(handles) != 1 or re.findall(r"(?m)^WINDOW_HANDLE=(-?[1-9][0-9]*)\r?$", after) != handles:
+                            raise RuntimeError("The original desktop window was replaced")
                         print(marker)
                     if (
                         "PASS: WebView2 React displayed real Rust snapshot" not in output
