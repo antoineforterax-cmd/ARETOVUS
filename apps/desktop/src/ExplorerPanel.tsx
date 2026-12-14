@@ -1,4 +1,5 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
+import { AddressHistory } from "./AddressHistory";
 import { invoke } from "@tauri-apps/api/core";
 import { parseCanonicalPage, parseCanonicalPageByHash, parseCanonicalPageByTxid, type CanonicalBlock, type CanonicalPage } from "./explorer";
 import { nativeErrorCode, nativeErrorMessage } from "./nativeErrors";
@@ -280,6 +281,8 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
       </div>
       <p className="explorer-note">Le sommet d'une chaîne peut changer après une réorganisation. Les pages doivent correspondre au sommet vérifié et deux pages voisines doivent se raccorder. Aucune transaction n'est envoyée.</p>
     </>}
-    {!page && !error && !prior && <p className="explorer-empty">Connecte ton nœud, puis lis une page de ses véritables blocs.</p>}
+    {hasSnapshot && <AddressHistory key={dataDir} dataDir={dataDir}
+      tip={verifiedTip} height={verifiedHeight} disabled={loading} />}
+    {!hasSnapshot && <p className="explorer-empty">Connecte ton nœud pour lire les blocs et les paiements.</p>}
   </section>;
 }

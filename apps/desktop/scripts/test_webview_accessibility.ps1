@@ -567,6 +567,35 @@ while ([DateTime]::UtcNow -lt $deadline) {
             Write-Output "PASS: signed block 2 with 1 transaction and 2 confirmations"
             Write-Output "PASS: WebView2 hash search located the real mined block"
             if (-not $TestTxid) { throw "Missing signed payment ID" }
+            # The wallet paid 0x43 repeated 32 times. Search by recipient
+            # BEFORE typing the TXID anywhere in the WebView.
+            if (Match-Name $tree $TestTxid) { throw "TXID already visible before address search" }
+            $account = "43" * 32
+            $accountLabel = "Adresse du compte"
+            $accountInput = Find-ByNameAndType $tree $accountLabel "ControlType.Edit"
+            Type-WithKeyboard $accountInput.Element $account
+            $history = Wait-EnabledButton $observed.Window 8 $account "Voir les paiements" $accountLabel
+            if ($null -eq $history) {
+                $accountInput = Find-ByNameAndType (Get-Elements $observed.Window) $accountLabel "ControlType.Edit"
+                Set-InputValue $accountInput.Element $account
+                $history = Wait-EnabledButton $observed.Window 8 $account "Voir les paiements" $accountLabel
+            }
+            if ($null -eq $history) { throw "Address search unavailable" }
+            Activate-Button $history.Element
+            $historyDeadline = [DateTime]::UtcNow.AddSeconds(40)
+            $historyFound = $false
+            while ([DateTime]::UtcNow -lt $historyDeadline) {
+                $tree = Get-Elements $observed.Window
+                $names = @($tree | ForEach-Object { $_.Name })
+                if (($names -ccontains $TestTxid) -and ($names -ccontains "1,00000000") -and
+                    ($names -ccontains "0,00000003") -and ($names -ccontains ("Re" + [char]0x00E7 + "u"))) {
+                    $historyFound = $true
+                    break
+                }
+                Start-Sleep -Milliseconds 350
+            }
+            if (-not $historyFound) { throw "Recipient history did not match signed TXID, amount and fee" }
+            Write-Output "PASS: recipient history matched signed TXID, amount and fee"
             $label = "Identifiant de transaction (TXID)"
             $txInput = Find-ByNameAndType $tree $label "ControlType.Edit"
             Type-WithKeyboard $txInput.Element $TestTxid

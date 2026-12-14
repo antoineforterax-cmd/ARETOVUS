@@ -10,6 +10,8 @@ use crate::{
 };
 use serde_json::{json, Value};
 
+mod history;
+
 const MAX_PAGE: usize = 20;
 const MAX_OUTPUT: usize = 16 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -124,6 +126,7 @@ fn validate_page(
 }
 
 enum PageQuery<'a> {
+    History(history::Query<'a>),
     Start(u64),
     Txid {
         txid: &'a str,
@@ -219,6 +222,7 @@ fn read_page(data_dir: &str, query: PageQuery<'_>, limit: usize) -> Result<Value
         return Err(NativeError::InvalidArguments);
     }
     let (flag, value) = match query {
+        PageQuery::History(q) if limit == history::LIMIT => ("--history", q.argument()?),
         PageQuery::Start(start) if start <= JS_MAX_SAFE => ("--start", start.to_string()),
         PageQuery::Hash {
             block_hash,
@@ -268,6 +272,7 @@ fn read_page(data_dir: &str, query: PageQuery<'_>, limit: usize) -> Result<Value
     })?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| InvalidExplorerResponse)?;
     match query {
+        PageQuery::History(q) => q.validate(&value),
         PageQuery::Txid {
             txid,
             expected_tip,
@@ -338,6 +343,30 @@ pub(crate) async fn read_canonical_page_by_txid(
             },
             limit,
         )
+    })
+    .await
+    .map_err(|_| NativeError::ExplorerUnavailable.into_payload())?
+    .map_err(NativeError::into_payload)
+}
+
+#[tauri::command]
+pub(crate) async fn read_address_history(
+    data_dir: String,
+    address: String,
+    expected_tip: String,
+    expected_height: u64,
+    height: u64,
+    offset: u64,
+) -> Result<Value, Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let query = history::Query {
+            address: &address,
+            tip: &expected_tip,
+            chain_height: expected_height,
+            height,
+            offset,
+        };
+        read_page(&data_dir, PageQuery::History(query), history::LIMIT)
     })
     .await
     .map_err(|_| NativeError::ExplorerUnavailable.into_payload())?

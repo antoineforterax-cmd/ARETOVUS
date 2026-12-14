@@ -230,6 +230,9 @@ def smoke_archive(archive: Path, uia_script: Path | None = None,
                     if wallet and "PASS: signed block 2 with 1 transaction and 2 confirmations" not in output:
                         raise RuntimeError("Missing WebView2 proof of the signed payment block")
                     if wallet:
+                        if "PASS: recipient history matched signed TXID, amount and fee" not in output:
+                            raise RuntimeError("Missing WebView2 address history proof")
+                        print("WebView2 recipient history matched signed TXID, amount and fee")
                         if "PASS: WebView2 TXID matched signed payment in block 2 with 2 confirmations" not in output:
                             raise RuntimeError("Missing WebView2 transaction lookup proof")
                         print("WebView2 TXID matched signed payment in block 2 with 2 confirmations")
