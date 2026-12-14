@@ -66,8 +66,7 @@ fn parse_history_cursor(value: &str) -> Result<PageSelection, &'static str> {
     let mut parts = value.split(':');
     let address = parse_address(parts.next().ok_or("invalid_cursor")?)
         .map_err(|_| "invalid_cursor")?;
-    let tip = parse_hash(parts.next().ok_or("invalid_cursor")?)
-        .map_err(|_| "invalid_cursor")?;
+    let tip = parse_hash(parts.next().ok_or("invalid_cursor")?).map_err(|_| "invalid_cursor")?;
     let height = parts.next().ok_or("invalid_cursor")?;
     let index = parts.next().ok_or("invalid_cursor")?;
     if parts.next().is_some()
@@ -330,8 +329,7 @@ fn render_history(
     if complete {
         result.push_str("null");
     } else {
-        write!(result, "\"{address_hex}:{tip}:{height}:{index}\"")
-            .map_err(|_| "render_failed")?;
+        write!(result, "\"{address_hex}:{tip}:{height}:{index}\"").map_err(|_| "render_failed")?;
     }
     result.push('}');
     Ok(result)
@@ -680,7 +678,16 @@ mod tests {
         let signature = key.sign(tx.signing_digest().unwrap().as_bytes()).encode();
         tx.auth_data[ML_DSA_65_PUBLIC_KEY_BYTES..].copy_from_slice(signature.as_slice());
         let id = tx.txid().unwrap();
-        chain.submit(mine(fork, time + 2, vec![tx])).unwrap();
+        let mut second_tx = tx.clone();
+        second_tx.nonce = 1;
+        let signature = key
+            .sign(second_tx.signing_digest().unwrap().as_bytes())
+            .encode();
+        second_tx.auth_data[ML_DSA_65_PUBLIC_KEY_BYTES..].copy_from_slice(signature.as_slice());
+        let second_id = second_tx.txid().unwrap();
+        chain
+            .submit(mine(fork, time + 2, vec![tx, second_tx]))
+            .unwrap();
         let old = chain.tip_hash();
         let page = render_selection(&chain, PageSelection::Txid(id), 2).unwrap();
         assert!(page.contains("\"start\":2,"));
@@ -691,8 +698,14 @@ mod tests {
         assert!(history.contains(&format!("\"txid\":\"{id}\"")));
         assert!(history.contains("\"direction\":\"sent\""));
         assert!(history.contains("\"amount_units\":\"10\""));
-        assert!(history.contains("\"next_cursor\":null"));
+        let cursor = format!("{}:{old}:2:1", Hash256::from_bytes(sender.0));
+        assert!(history.contains(&format!("\"next_cursor\":\"{cursor}\"")));
+        assert!(!history.contains(&second_id.to_string()));
         assert!(!history.contains("auth_data"));
+        let next = render_selection(&chain, parse_history_cursor(&cursor).unwrap(), 1).unwrap();
+        assert!(next.contains(&second_id.to_string()));
+        assert!(!next.contains(&id.to_string()));
+        assert!(next.contains("\"next_cursor\":null"));
         let received = render_selection(
             &chain,
             PageSelection::Address(AccountId([0x43; 32]), None),
