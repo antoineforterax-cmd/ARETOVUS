@@ -16,6 +16,8 @@ use aretovus_storage::load_latest_snapshot;
 
 #[path = "explorer/history.rs"]
 mod history;
+#[path = "explorer/proof.rs"]
+mod proof;
 
 const MAX_PAGE: usize = 20;
 
@@ -31,6 +33,7 @@ enum PageSelection {
     Start(u64),
     Hash(Hash256),
     Txid(Hash256),
+    Proof(Hash256),
     History(history::Query),
 }
 
@@ -79,6 +82,13 @@ fn parse_options<I: Iterator<Item = std::ffi::OsString>>(args: I) -> Result<Opti
                 let raw = args.next().ok_or("invalid_arguments")?;
                 let value = raw.to_str().ok_or("invalid_txid")?;
                 selection = Some(PageSelection::Txid(
+                    parse_hash(value).map_err(|_| "invalid_txid")?,
+                ));
+            }
+            Some("--proof") if selection.is_none() => {
+                let raw = args.next().ok_or("invalid_arguments")?;
+                let value = raw.to_str().ok_or("invalid_txid")?;
+                selection = Some(PageSelection::Proof(
                     parse_hash(value).map_err(|_| "invalid_txid")?,
                 ));
             }
@@ -223,16 +233,15 @@ fn render_selection(
             Some(height) => (height - height % limit as u64, None),
             None => return Ok(not_found(chain, None)),
         },
-        PageSelection::Txid(txid) => {
+        PageSelection::Txid(txid) | PageSelection::Proof(txid) => {
             let Some((height, index, block)) = chain.canonical_transaction(txid) else {
                 return Ok(not_found(chain, Some(txid)));
             };
-            // Recompute the ID at the indexed position in the same verified snapshot.
-            let tx = block.transactions.get(index).ok_or("verification_failed")?;
-            if tx.txid().map_err(|_| "verification_failed")? != txid {
-                return Err("verification_failed");
-            }
+            let path = proof::checked_path(block, txid, index)?;
             let block_hash = block.header.hash().map_err(|_| "verification_failed")?;
+            if matches!(selection, PageSelection::Proof(_)) {
+                return proof::export(block, txid, block_hash, &path);
+            }
             (
                 height - height % limit as u64,
                 Some(TransactionMatch {
@@ -452,8 +461,15 @@ mod tests {
             parse(&["--data-dir", ".", "--txid", &id]),
             Ok((PageSelection::Txid(parse_hash(&id).unwrap()), 10))
         );
+        assert_eq!(
+            parse(&["--data-dir", ".", "--proof", &id]),
+            Ok((PageSelection::Proof(parse_hash(&id).unwrap()), 10))
+        );
         let upper = id.to_uppercase();
         for args in [
+            vec!["--proof", &id, "--txid", &id],
+            vec!["--proof", &upper],
+            vec!["--proof", &id, "--proof", &id],
             vec!["--txid", &id, "--hash", &id],
             vec!["--start", "0", "--txid", &id],
             vec!["--txid", &id, "--txid", &id],
@@ -522,8 +538,18 @@ mod tests {
         next.auth_data[ML_DSA_65_PUBLIC_KEY_BYTES..].copy_from_slice(signature.as_slice());
         let next_id = next.txid().unwrap();
         let paid = mine(fork, time + 2, vec![tx, next]);
+        assert!(proof::checked_path(&paid, id, 1).is_err());
+        assert!(proof::checked_path(&paid, id, 2).is_err());
+        let mut broken = paid.clone();
+        broken.header.tx_merkle_root = Hash256::ZERO;
+        assert!(proof::checked_path(&broken, id, 0).is_err());
         chain.submit(paid).unwrap();
         let old = chain.tip_hash();
+        let proof = render_selection(&chain, PageSelection::Proof(next_id), 2).unwrap();
+        assert!(proof.contains(&format!("\"block_hash\":\"{old}\"")));
+        assert!(proof.contains("\"index\":1,\"leaf_count\":2"));
+        assert!(!proof.contains("auth_data"));
+        assert!(proof.len() < 2048);
         let page = render_selection(&chain, PageSelection::Txid(id), 2).unwrap();
         assert!(page.contains("\"start\":2,"));
         assert!(page.contains(&format!(
@@ -560,6 +586,8 @@ mod tests {
         let empty = history::render(&chain, fresh, 10).unwrap();
         assert!(empty.contains("\"entries\":[],\"next\":null"));
         let miss = render_selection(&chain, PageSelection::Txid(id), 2).unwrap();
+        let revoked = render_selection(&chain, PageSelection::Proof(id), 2).unwrap();
+        assert_eq!(revoked, miss);
         assert!(miss.contains("\"status\":\"not_found\""));
         assert!(miss.contains(&format!("\"txid\":\"{id}\"")));
         assert!(miss.contains(&format!("\"chain_tip\":\"{}\"", chain.tip_hash())));

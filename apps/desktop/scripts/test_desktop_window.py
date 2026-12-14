@@ -21,6 +21,7 @@ import time
 import zipfile
 
 import package_windows_lab as lab
+from verify_inclusion import check_withdrawal, verify as verify_inclusion
 from signed_payment_fixture import create_payment, replace_payment_chain
 
 EXPECTED_TITLE = "ARETOVUS — Node Desktop"
@@ -160,6 +161,19 @@ def smoke_archive(archive: Path, uia_script: Path | None = None,
                     executables["aretovus-node.exe"], wallet.resolve(strict=True),
                     disposable_data, environment,
                 )
+                subprocess.run(
+                    [sys.executable, str(Path(__file__).with_name("test_verify_inclusion.py"))],
+                    timeout=45, check=True, env=environment,
+                )
+                proof_args = [
+                    str(executables["aretovus-explorer.exe"]), "--data-dir", str(disposable_data),
+                    "--proof", txid,
+                ]
+                exported = subprocess.run(
+                    proof_args, capture_output=True, check=True, timeout=60, env=environment,
+                ).stdout
+                verify_inclusion(exported, txid, block_hash, 0, 1)
+                print("Independent inclusion proof verified against the signed fixture block")
             else:
                 mined = subprocess.run(
                     [
@@ -243,6 +257,11 @@ def smoke_archive(archive: Path, uia_script: Path | None = None,
                         )
                         if replacement == tip or proc.poll() is not None:
                             raise RuntimeError("Expected changed tip and original GUI process")
+                        revoked = subprocess.run(
+                            proof_args, capture_output=True, check=True, timeout=60, env=environment,
+                        ).stdout
+                        check_withdrawal(revoked, replacement, txid)
+                        print("Active-chain proof withdrawn after replacement")
                         recheck = subprocess.run(
                             [*completed.args, "-ReplacementTip", replacement],
                             capture_output=True, timeout=220, cwd=folder, env=environment,
