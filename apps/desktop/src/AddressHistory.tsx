@@ -22,7 +22,7 @@ function record(value: unknown, fields: number): Record<string, unknown> {
 }
 
 export function parseHistory(
-  raw: unknown, address: string, tip: string, height: number, cursor: Cursor,
+  raw: unknown, address: string, tip: string, height: number, cursor: Cursor, prior?: HistoryPage,
 ): HistoryPage {
   const page = record(raw, 12);
   if (!hash(address) || !hash(tip) || !safe(height) || !safe(cursor.height) ||
@@ -35,12 +35,17 @@ export function parseHistory(
 
   const bottom = Math.max(0, cursor.height - 127);
   const entries: Transfer[] = [];
-  const ids = new Set<string>();
-  const blocks = new Set<string>();
+  if (prior && (prior.next?.height !== cursor.height || prior.next.offset !== cursor.offset)) {
+    throw Error("unrelated_cursor");
+  }
+  // Retain one page only. A split block must keep the same identity and size.
+  const boundary = prior?.entries.at(-1);
+  const ids = new Set(prior?.entries.map(tx => tx.txid));
+  const blocks = new Set(prior?.entries.filter(tx => tx.height !== cursor.height).map(tx => tx.block_hash));
   for (const value of page.entries) {
     const row = record(value, 9);
     const previous = entries.at(-1);
-    if (!safe(row.height) || row.height < bottom || row.height > cursor.height ||
+    if (!safe(row.height) || row.height === 0 || row.height < bottom || row.height > cursor.height ||
         !safe(row.index) || !safe(row.tx_count) || row.index >= row.tx_count ||
         (row.height === cursor.height && row.index < cursor.offset) ||
         !hash(row.block_hash) || (row.height === height) !== (row.block_hash === tip) ||
@@ -49,6 +54,13 @@ export function parseHistory(
         !units(row.amount_units) || row.amount_units === "0" || !units(row.fee_units) ||
         BigInt(row.amount_units) + BigInt(row.fee_units) > 50_000_000_000_000_000n ||
         (previous && previous.height < row.height)) throw Error("invalid_transfer");
+    if (boundary && boundary.height === cursor.height) {
+      if (row.height === cursor.height) {
+        if (row.block_hash !== boundary.block_hash || row.tx_count !== boundary.tx_count) {
+          throw Error("split_block_changed");
+        }
+      } else if (row.block_hash === boundary.block_hash) throw Error("repeated_block");
+    }
     if (previous?.height === row.height) {
       if (row.index <= previous.index || row.block_hash !== previous.block_hash ||
           row.tx_count !== previous.tx_count) throw Error("invalid_order");
@@ -94,7 +106,7 @@ export function AddressHistory({ dataDir, tip, height, disabled }: Props) {
     setError("");
   }, [dataDir, tip, height, query]);
 
-  async function read(cursor: Cursor) {
+  async function read(cursor: Cursor, prior?: HistoryPage) {
     if (disabled || busy.current || !valid) return;
     busy.current = true;
     const request = generation.current;
@@ -104,7 +116,7 @@ export function AddressHistory({ dataDir, tip, height, disabled }: Props) {
       const raw = await invoke<unknown>("read_address_history", {
         dataDir, address, expectedTip: tip, expectedHeight: height, ...cursor,
       });
-      if (request === generation.current) setPage(parseHistory(raw, address, tip, height, cursor));
+      if (request === generation.current) setPage(parseHistory(raw, address, tip, height, cursor, prior));
     } catch (reason) {
       if (request === generation.current) {
         setPage(null);
@@ -151,7 +163,7 @@ export function AddressHistory({ dataDir, tip, height, disabled }: Props) {
       </div>}
       {page.next && <div className="explorer-pagination">
         <button type="button" disabled={disabled || loading}
-          onClick={() => { if (page.next) void read(page.next); }}>Remonter l’historique</button>
+          onClick={() => { if (page.next) void read(page.next, page); }}>Remonter l’historique</button>
         <span>Jusqu’à 128 blocs par lecture</span>
       </div>}
     </>}

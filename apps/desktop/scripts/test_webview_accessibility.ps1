@@ -586,8 +586,9 @@ while ([DateTime]::UtcNow -lt $deadline) {
             $historyFound = $false
             while ([DateTime]::UtcNow -lt $historyDeadline) {
                 $tree = Get-Elements $observed.Window
-                if ((Match-Name $tree $TestTxid) -and (Match-Name $tree "1,00000000") -and
-                    (Match-Name $tree "0,00000003") -and ($tree | Where-Object { $_.Name -cmatch '^Re.u$' })) {
+                $names = @($tree | ForEach-Object { $_.Name })
+                if (($names -ccontains $TestTxid) -and ($names -ccontains "1,00000000") -and
+                    ($names -ccontains "0,00000003") -and ($names -ccontains ("Re" + [char]0x00E7 + "u"))) {
                     $historyFound = $true
                     break
                 }

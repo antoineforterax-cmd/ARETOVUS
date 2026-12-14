@@ -120,3 +120,28 @@ it("discards a late history and its cursor even when the old tip returns", async
   expect(host.querySelector("table")).toBeNull();
   expect(host.querySelector(".explorer-pagination button")).toBeNull();
 });
+
+it("binds a continuation to its preceding block and rejects cross-page duplicates", () => {
+  const entries = Array.from({ length: 10 }, (_, index) => ({
+    ...row, index, height: 129, block_hash: peer, txid: index.toString(16).padStart(64, "0"),
+  }));
+  const cursor = { height: 129, offset: 10 };
+  const first = parse({ ...page, entries, next: cursor });
+  const last = { ...row, index: 10, height: 129, block_hash: peer };
+  const continueWith = (change: object) => parseHistory({
+    ...page, ...cursor, entries: [{ ...last, ...change }], next: { height: 1, offset: 0 },
+  }, address, tip, 130, cursor, first);
+  expect(continueWith({}).entries).toEqual([last]);
+  for (const change of [
+    { txid: entries[3].txid }, { block_hash: address }, { tx_count: 13 }, { height: 128 },
+  ]) expect(() => continueWith(change)).toThrow();
+  expect(continueWith({ height: 128, block_hash: address, index: 0 }).entries[0].height).toBe(128);
+});
+
+it("allows an empty genesis page but never a payment in the genesis block", () => {
+  const genesis = { height: 0, offset: 0 };
+  const last = { ...page, ...genesis, entries: [], next: null };
+  expect(parseHistory(last, address, tip, 130, genesis).entries).toEqual([]);
+  const invalid = { ...last, entries: [{ ...row, height: 0, block_hash: peer }] };
+  expect(() => parseHistory(invalid, address, tip, 130, genesis)).toThrow();
+});

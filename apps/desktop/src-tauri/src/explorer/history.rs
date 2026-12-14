@@ -73,6 +73,7 @@ impl Query<'_> {
             let amount = units(&row["amount_units"])?;
             let fee = units(&row["fee_units"])?;
             if row.as_object().is_none_or(|o| o.len() != 9)
+                || h == 0
                 || !(bottom..=self.height).contains(&h)
                 || (h == self.chain_height) != (block == self.tip)
                 || (h == self.height && index < self.offset)
@@ -163,6 +164,14 @@ mod tests {
             bad["entries"][0][field] = invalid;
             assert_eq!(query.validate(&bad), Err(InvalidExplorerResponse));
         }
+        let mut genesis = page.clone();
+        genesis["height"] = json!(2);
+        genesis["next"] = Value::Null;
+        genesis["entries"][0]["height"] = json!(0);
+        genesis["entries"][0]["block_hash"] = json!(address);
+        let mut low = query;
+        low.height = 2;
+        assert_eq!(low.validate(&genesis), Err(InvalidExplorerResponse));
         page["entries"] = json!([row, row]);
         assert_eq!(query.validate(&page), Err(InvalidExplorerResponse));
     }
