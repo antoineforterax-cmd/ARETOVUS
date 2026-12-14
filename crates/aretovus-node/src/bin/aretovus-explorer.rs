@@ -8,6 +8,7 @@ use aretovus_consensus::{
     testnet::{testnet_genesis_block, TESTNET_DIFFICULTY, TESTNET_INITIAL_BITS, TESTNET_TREASURY},
 };
 use aretovus_core::{
+    accounts::AccountId,
     hash::{Hash256, HASH_LEN},
     network::NetworkId,
     state::AccountLedger,
@@ -15,6 +16,8 @@ use aretovus_core::{
 use aretovus_storage::load_latest_snapshot;
 
 const MAX_PAGE: usize = 20;
+const MAX_HISTORY_BLOCKS: usize = 20;
+const MAX_HISTORY_SCAN: usize = 256;
 
 #[derive(Debug)]
 struct Options {
@@ -28,6 +31,14 @@ enum PageSelection {
     Start(u64),
     Hash(Hash256),
     Txid(Hash256),
+    Address(AccountId, Option<HistoryCursor>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct HistoryCursor {
+    tip: Hash256,
+    height: u64,
+    index: usize,
 }
 
 fn parse_hash(value: &str) -> Result<Hash256, &'static str> {
@@ -44,6 +55,37 @@ fn parse_hash(value: &str) -> Result<Hash256, &'static str> {
             u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).map_err(|_| "invalid_hash")?;
     }
     Ok(Hash256::from_bytes(bytes))
+}
+
+fn parse_address(value: &str) -> Result<AccountId, &'static str> {
+    parse_hash(value).map_err(|_| "invalid_address")?;
+    AccountId::from_hex(value).map_err(|_| "invalid_address")
+}
+
+fn parse_history_cursor(value: &str) -> Result<PageSelection, &'static str> {
+    let mut parts = value.split(':');
+    let address = parse_address(parts.next().ok_or("invalid_cursor")?)
+        .map_err(|_| "invalid_cursor")?;
+    let tip = parse_hash(parts.next().ok_or("invalid_cursor")?)
+        .map_err(|_| "invalid_cursor")?;
+    let height = parts.next().ok_or("invalid_cursor")?;
+    let index = parts.next().ok_or("invalid_cursor")?;
+    if parts.next().is_some()
+        || height.is_empty()
+        || index.is_empty()
+        || !height.bytes().all(|b| b.is_ascii_digit())
+        || !index.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("invalid_cursor");
+    }
+    Ok(PageSelection::Address(
+        address,
+        Some(HistoryCursor {
+            tip,
+            height: height.parse().map_err(|_| "invalid_cursor")?,
+            index: index.parse().map_err(|_| "invalid_cursor")?,
+        }),
+    ))
 }
 
 fn parse_options<I: Iterator<Item = std::ffi::OsString>>(args: I) -> Result<Options, &'static str> {
@@ -77,6 +119,16 @@ fn parse_options<I: Iterator<Item = std::ffi::OsString>>(args: I) -> Result<Opti
                 selection = Some(PageSelection::Txid(
                     parse_hash(value).map_err(|_| "invalid_txid")?,
                 ));
+            }
+            Some("--address") if selection.is_none() => {
+                let raw = args.next().ok_or("invalid_arguments")?;
+                let value = raw.to_str().ok_or("invalid_address")?;
+                selection = Some(PageSelection::Address(parse_address(value)?, None));
+            }
+            Some("--address-cursor") if selection.is_none() => {
+                let raw = args.next().ok_or("invalid_arguments")?;
+                let value = raw.to_str().ok_or("invalid_cursor")?;
+                selection = Some(parse_history_cursor(value)?);
             }
             Some("--limit") if limit.is_none() => {
                 let raw = args.next().ok_or("invalid_arguments")?;
@@ -199,6 +251,92 @@ fn not_found(chain: &AccountForkChain, txid: Option<Hash256>) -> String {
     )
 }
 
+// This is a bounded scan of canonical transactions, not a persistent address
+// index. Empty pages may have a continuation; only a null cursor is exhaustive.
+fn render_history(
+    chain: &AccountForkChain,
+    address: AccountId,
+    cursor: Option<HistoryCursor>,
+    limit: usize,
+) -> Result<String, &'static str> {
+    let tip = chain.tip_hash();
+    let mut height = 0;
+    let mut index = 0;
+    if let Some(cursor) = cursor {
+        if cursor.tip != tip {
+            return Err("stale_cursor");
+        }
+        height = cursor.height;
+        index = cursor.index;
+    }
+    let initial = chain
+        .canonical_block_page(height, 1)
+        .next()
+        .ok_or("invalid_cursor")?;
+    if index != 0 && index >= initial.transactions.len() {
+        return Err("invalid_cursor");
+    }
+    let address_hex = Hash256::from_bytes(address.0);
+    let mut result = format!(
+        "{{\"schema_version\":1,\"network\":\"testnet\",\"read_only\":true,\
+         \"source\":\"aretovus-native-explorer\",\"status\":\"verified_local\",\
+         \"chain_tip\":\"{tip}\",\"chain_height\":{},\"address\":\"{address_hex}\",\"transactions\":[",
+        chain.height()
+    );
+    let mut scanned = 0;
+    let mut count = 0;
+    let mut complete = false;
+    for block in chain.canonical_block_page(height, MAX_HISTORY_BLOCKS) {
+        while index < block.transactions.len() {
+            if scanned == MAX_HISTORY_SCAN || count == limit {
+                break;
+            }
+            let tx = &block.transactions[index];
+            scanned += 1;
+            if tx.sender == address || tx.recipient == address {
+                let direction = if tx.sender == address { "sent" } else { "received" };
+                let txid = tx.txid().map_err(|_| "verification_failed")?;
+                let hash = block.header.hash().map_err(|_| "verification_failed")?;
+                if count != 0 {
+                    result.push(',');
+                }
+                write!(
+                    result,
+                    "{{\"height\":{height},\"block_hash\":\"{hash}\",\"index\":{index},\
+                     \"txid\":\"{txid}\",\"direction\":\"{direction}\",\
+                     \"amount_units\":\"{}\",\"fee_units\":\"{}\"}}",
+                    tx.amount.to_units(),
+                    tx.fee.to_units()
+                )
+                .map_err(|_| "render_failed")?;
+                count += 1;
+            }
+            index += 1;
+        }
+        if index < block.transactions.len() {
+            break;
+        }
+        if height == chain.height() {
+            complete = true;
+            break;
+        }
+        height = height.checked_add(1).ok_or("verification_failed")?;
+        index = 0;
+        if scanned == MAX_HISTORY_SCAN || count == limit {
+            break;
+        }
+    }
+    result.push_str("],\"next_cursor\":");
+    if complete {
+        result.push_str("null");
+    } else {
+        write!(result, "\"{address_hex}:{tip}:{height}:{index}\"")
+            .map_err(|_| "render_failed")?;
+    }
+    result.push('}');
+    Ok(result)
+}
+
 fn render_selection(
     chain: &AccountForkChain,
     selection: PageSelection,
@@ -209,6 +347,9 @@ fn render_selection(
     }
     let (start, transaction) = match selection {
         PageSelection::Start(start) => (start, None),
+        PageSelection::Address(address, cursor) => {
+            return render_history(chain, address, cursor, limit);
+        }
         PageSelection::Hash(hash) => match chain.canonical_block_height(hash) {
             Some(height) => (height - height % limit as u64, None),
             None => return Ok(not_found(chain, None)),
@@ -259,7 +400,6 @@ fn main() {
 mod tests {
     use super::*;
     use aretovus_consensus::{account_block::AccountBlock, proof_of_work::mine_nonce};
-    use aretovus_core::accounts::AccountId;
     use std::ffi::OsString;
 
     fn parse(args: &[&str]) -> Result<(PageSelection, usize), &'static str> {
@@ -458,6 +598,40 @@ mod tests {
     }
 
     #[test]
+    fn address_history_parser_and_snapshot_cursor_are_strict() {
+        let address = "ab".repeat(HASH_LEN);
+        let chain = testnet_chain();
+        let tip = chain.tip_hash();
+        assert_eq!(
+            parse(&["--data-dir", ".", "--address", &address]),
+            Ok((PageSelection::Address(AccountId([0xab; HASH_LEN]), None), 10))
+        );
+        let valid = format!("{address}:{tip}:0:0");
+        let (selection, limit) = parse(&["--data-dir", ".", "--address-cursor", &valid]).unwrap();
+        let page = render_selection(&chain, selection, limit).unwrap();
+        assert!(page.contains("\"transactions\":[]"));
+        assert!(page.contains("\"next_cursor\":null"));
+        for invalid in [
+            format!("{address}:{tip}:0:0:0"),
+            format!("{address}:{tip}:-1:0"),
+            format!("{address}:{tip}:18446744073709551616:0"),
+            format!("{address}:{tip}:0:+1"),
+        ] {
+            assert!(parse(&["--data-dir", ".", "--address-cursor", &invalid]).is_err());
+        }
+        assert!(parse(&["--data-dir", ".", "--address", &address, "--start", "0"]).is_err());
+        assert!(parse(&["--data-dir", ".", "--address", &address.to_uppercase()]).is_err());
+        for (cursor, error) in [
+            (format!("{address}:{}:0:0", Hash256::ZERO), "stale_cursor"),
+            (format!("{address}:{tip}:1:0"), "invalid_cursor"),
+            (format!("{address}:{tip}:0:1"), "invalid_cursor"),
+        ] {
+            let selection = parse_history_cursor(&cursor).unwrap();
+            assert_eq!(render_selection(&chain, selection, 10), Err(error));
+        }
+    }
+
+    #[test]
     fn signed_txid_disappears_when_its_block_leaves_the_active_chain() {
         use aretovus_core::{
             accounts::{
@@ -513,6 +687,19 @@ mod tests {
         assert!(page.contains(&format!(
             "\"transaction\":{{\"txid\":\"{id}\",\"block_hash\":\"{old}\",\"index\":0}}"
         )));
+        let history = render_selection(&chain, PageSelection::Address(sender, None), 1).unwrap();
+        assert!(history.contains(&format!("\"txid\":\"{id}\"")));
+        assert!(history.contains("\"direction\":\"sent\""));
+        assert!(history.contains("\"amount_units\":\"10\""));
+        assert!(history.contains("\"next_cursor\":null"));
+        assert!(!history.contains("auth_data"));
+        let received = render_selection(
+            &chain,
+            PageSelection::Address(AccountId([0x43; 32]), None),
+            1,
+        )
+        .unwrap();
+        assert!(received.contains("\"direction\":\"received\""));
         let other = mine(fork, time + 3, vec![]);
         let parent = other.header.hash().unwrap();
         chain.submit(other).unwrap();
@@ -523,5 +710,16 @@ mod tests {
         assert!(miss.contains(&format!("\"txid\":\"{id}\"")));
         assert!(miss.contains(&format!("\"chain_tip\":\"{}\"", chain.tip_hash())));
         assert!(!miss.contains("\"blocks\""));
+        let history = render_selection(&chain, PageSelection::Address(sender, None), 1).unwrap();
+        assert!(history.contains("\"transactions\":[]"));
+        let stale = PageSelection::Address(
+            sender,
+            Some(HistoryCursor {
+                tip: old,
+                height: 2,
+                index: 0,
+            }),
+        );
+        assert_eq!(render_selection(&chain, stale, 1), Err("stale_cursor"));
     }
 }
