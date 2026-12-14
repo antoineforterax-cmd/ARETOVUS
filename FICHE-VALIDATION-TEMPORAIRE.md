@@ -1,14 +1,14 @@
 # ARETOVUS • Fiche de validation temporaire
 
-**13 décembre 2026** · [Feuille de route permanente #178](https://github.com/antoineforterax-cmd/ARETOVUS/issues/178) · [Version de référence](https://github.com/antoineforterax-cmd/ARETOVUS/commit/87c1724c3b650381ee6df2c4a0b271a5e4ed8f84)
+**14 décembre 2026** · [Feuille de route permanente #178](https://github.com/antoineforterax-cmd/ARETOVUS/issues/178) · [Version de référence](https://github.com/antoineforterax-cmd/ARETOVUS/commit/87c1724c3b650381ee6df2c4a0b271a5e4ed8f84)
 
 **Décision actuelle — NON pour les fonds réels et le mainnet.** Cette fiche de travail reste sur une branche dédiée. Les résultats des branches ne sont pas cumulables comme si tout était déjà dans main.
 
 ## Reprendre ici
 
 1. Relire #178, les incidents ouverts et le dernier SHA de main. Comparer les têtes et bases des PR au tableau ci-dessous. Si elles ont changé, renouveler les preuves concernées.
-2. **Priorité immédiate sur GitHub** — traiter le défaut de sélection de C2 couvert par #228. Vérifier les deux tests effectivement lancés. Revalider après toute intégration autorisée.
-3. **Prochain développement** — retrouver un paiement par identifiant de transaction dans l’explorateur en lecture seule. Vérifier la concordance avec la preuve du wallet, le cas absent et la disparition après changement de chaîne. #235 retrouve déjà le bloc par son hash.
+2. **Priorité avant intégration** — [#228](https://github.com/antoineforterax-cmd/ARETOVUS/pull/228) lance bien [les deux tests de réorganisation](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/48959980860/job/150586690690). C2 les filtre encore dans [#236](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49161476666/job/151231158192). Ils réussissent dans [la suite générale](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49161471855/job/151231142047). Aucun accord de fusion.
+3. **Prochain développement** — historique paginé par adresse en lecture seule (049), lié au sommet et borné en ressources. Compléter le test 051 dans WebView2 avec deux snapshots successifs issus de branches concurrentes. Le suivi manuel de #237 couvre la transition dans React avec des réponses simulées.
 4. Continuer les lots logiciels V0 à V20 sans attendre de matériel. Garder les essais physiques pour V21, puis l’audit externe pour V22. Aucune fusion ou évolution de protocole sans accord spécifique.
 
 ## Où tester ?
@@ -37,11 +37,11 @@
 | 13–14 • Consensus et monnaie | Non pour la validation finale | Rejouer vecteurs, nonces, frais, plafond et forks. Le plafond de 500 millions appartient au testnet. Décision séparée pour le réseau final. |
 | 15–16 • Confidentialité | Non | Modèle de menace, métadonnées et preuves formelles. Aucune promesse d’anonymat. |
 | 17–18 • Wallet et minage graphiques | Non | Signature locale côté Rust, confirmation explicite, restauration, arrêt du mineur et limites CPU à vérifier en interface. |
-| 19 • Explorateur | Oui pour [le bloc signé dans WebView2](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49122763742/job/151107596062) | Non pour le produit complet. Bloc 2, sommet 3, 1 paiement, 2 confirmations. Signature et vérification SPV par CLI. Recherche par txid à faire. |
+| 19 • Explorateur | Oui pour la [recherche par TXID dans WebView2](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49161476679/job/151231158285) et la [revérification simulée](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49244553136) | Non pour le produit complet. Historique par adresse, détail, mempool, basculement réel dans le bureau et comparaison sur deux PC à vérifier. |
 | 20 • Distribution | Non | Vérifier les signatures de livraison, la provenance, la reproductibilité, les mises à jour et le retour arrière. Une archive de laboratoire reste expérimentale. |
 | 21–23 • Audit et ouvertures publiques | Non | Audit en dernier. Décider séparément de toute ouverture publique et de tout lancement. |
 
-### Branches vérifiées le 13 décembre
+### Branches vérifiées le 14 décembre
 
 Les résultats ci-dessous portent sur chaque tête de PR, sans approbation de fusion. Vérifier le détail des étapes, les tests filtrés et la révision réellement exécutée.
 
@@ -54,6 +54,8 @@ Les résultats ci-dessous portent sur chaque tête de PR, sans approbation de fu
 | [#233](https://github.com/antoineforterax-cmd/ARETOVUS/pull/233) | P2P • synchroniser 10 000 paiements signés et vérifier deux reprises sur disque | main | [bca72c0c6d](https://github.com/antoineforterax-cmd/ARETOVUS/commit/bca72c0c6d3d4564f5a214e857026985a71e068c) | 13/13 |
 | [#234](https://github.com/antoineforterax-cmd/ARETOVUS/pull/234) | Wallet • vérifier les paiements minés et leurs preuves après deux redémarrages hors ligne | main | [f2078f2541](https://github.com/antoineforterax-cmd/ARETOVUS/commit/f2078f2541deb0b4a6a3ce3f9bfe53d83bb8a109) | 3/3 |
 | [#235](https://github.com/antoineforterax-cmd/ARETOVUS/pull/235) | Explorateur • afficher les confirmations et vérifier un bloc signé dans WebView2 | main | [7c78cbf63a](https://github.com/antoineforterax-cmd/ARETOVUS/commit/7c78cbf63a56afc65ad9e7c0ad26f3932a1fb28b) | 6/6 |
+| [#236](https://github.com/antoineforterax-cmd/ARETOVUS/pull/236) | Explorateur • retrouver le paiement par TXID | #235 | [a673827c8f](https://github.com/antoineforterax-cmd/ARETOVUS/commit/a673827c8fd047a59123d44983488cabf7404bb1) | 15/15, réserve C2 ci-dessus |
+| [#237](https://github.com/antoineforterax-cmd/ARETOVUS/pull/237) | Explorateur • comparer les inclusions après changement de sommet | #236 | [df0248bd0d](https://github.com/antoineforterax-cmd/ARETOVUS/commit/df0248bd0d6a572c0560d582a3a58a8ce68401a5) | 52 tests par système · [Tests React](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49244553136) · [ensemble des contrôles](https://github.com/antoineforterax-cmd/ARETOVUS/pull/237/checks) |
 | [#218](https://github.com/antoineforterax-cmd/ARETOVUS/pull/218) | ci(desktop): verify the Linux Tauri host and window | main | [b62a28b585](https://github.com/antoineforterax-cmd/ARETOVUS/commit/b62a28b585bedd02f9b31e7bec3b5f0e484f5c4b) | 7/7 |
 | [#219](https://github.com/antoineforterax-cmd/ARETOVUS/pull/219) | ci(desktop): build and exercise the Linux portable testnet lab | #218 | [9baa8c1b06](https://github.com/antoineforterax-cmd/ARETOVUS/commit/9baa8c1b06014f83cf0f7023d0138bb27582ec4d) | 7/7 |
 | [#220](https://github.com/antoineforterax-cmd/ARETOVUS/pull/220) | docs: reorganize ARETOVUS guides, archives, packaging and newcomer navigation | main | [b11b7d46c5](https://github.com/antoineforterax-cmd/ARETOVUS/commit/b11b7d46c5cfe371540f8f878d0e5954bedd1335) | 13/13 |
@@ -125,6 +127,8 @@ Pour chaque palier, relever heure UTC de début et fin, SHA, nombre d’échanti
 | Date UTC | Tâche et environnement | SHA et artefact | Attendu et observé | Validé oui/non | Preuve et réserves |
 |---|---|---|---|---|---|
 | 13/12/2026 | V5 + V20 · GH | 7c78cbf6 | Bloc signé sélectionné, 2 confirmations | Oui, scénario borné | [#235](https://github.com/antoineforterax-cmd/ARETOVUS/pull/235), non fusionnée |
+| 13/12/2026 | 046 et 154 · GH | a673827c | TXID signé, bloc 2, sommet 3, 2 confirmations | Oui, snapshot local | [WebView2](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49161476679/job/151231158285) et [réorganisation Rust](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49161476693) testées séparément |
+| 14/12/2026 | 051 · GH | df0248bd | Même bloc, bloc remplacé, absence confirmée, ancienne réponse, contradictions | Oui, simulations React | [Windows](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49244553136/job/151499110369) et [Linux](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49244553136/job/151499110199). Aucune validation physique |
 
 ## Inventaire complet V0 à V22
 
