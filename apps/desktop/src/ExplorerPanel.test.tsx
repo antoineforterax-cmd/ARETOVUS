@@ -636,7 +636,7 @@ it("rejects a miss if the new tip is the previously verified payment block", asy
   expect(host!.textContent).not.toContain("confirmations retirées");
 });
 
-async function inspectHistory(overrides = {}) {
+async function inspectHistory(overrides = {}, response: unknown = paymentPage()) {
   const address = "c".repeat(64);
   const row = {
     sender: "d".repeat(64), recipient: address, txid: FOREIGN_HASH, amount_units: "42", fee_units: "3",
@@ -646,7 +646,7 @@ async function inspectHistory(overrides = {}) {
     schema_version: 1, source: "aretovus-native-explorer", read_only: true, network: "testnet",
     status: "verified_local", chain_tip: FIRST_TIP, chain_height: CHAIN_HEIGHT, address,
     height: CHAIN_HEIGHT, offset: 0, entries: [row], next: null,
-  }).mockResolvedValueOnce(paymentPage());
+  }).mockImplementationOnce(async () => response);
   await renderExplorer();
   const input = host!.querySelector<HTMLInputElement>('[aria-label="Historique des paiements"] input')!;
   await act(async () => {
@@ -674,3 +674,15 @@ it.each([{ height: 22 }, { index: 0 }, { tx_count: 3 }, { block_hash: NEXT_TIP }
     expect(host!.textContent).toContain("Réponse incohérente");
     expect(host!.textContent).not.toContain("2 confirmations.");
   });
+
+it("ignores a contradictory history lookup that arrives after a tip change", async () => {
+  let resolve!: (value: unknown) => void;
+  const delayed = new Promise(done => { resolve = done; });
+  await inspectHistory({ index: 0 }, delayed);
+  expect(invoke).toHaveBeenCalledTimes(2);
+  await renderExplorer(NEXT_TIP);
+  await act(async () => resolve(paymentPage()));
+  expect(host!.querySelector('[role="alert"]')).toBeNull();
+  expect(host!.textContent).not.toContain("2 confirmations.");
+  expect(host!.querySelector<HTMLButtonElement>(".explorer-tx-search button")!.disabled).toBe(false);
+});

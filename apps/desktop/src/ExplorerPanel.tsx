@@ -95,6 +95,8 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
         const raw = await invoke<unknown>("read_canonical_page_by_txid", {
           dataDir, txid: query.txid, limit: LIMIT, expectedTip: verifiedTip, expectedHeight: verifiedHeight,
         });
+        // A late contradiction belongs to the old snapshot, too.
+        if (expectedGeneration !== generation.current) return;
         const result = parseCanonicalPageByTxid(raw, verifiedTip, query.txid, LIMIT);
         const row = query.history;
         if (row) {
