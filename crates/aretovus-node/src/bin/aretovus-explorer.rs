@@ -537,7 +537,7 @@ mod tests {
         let signature = key.sign(next.signing_digest().unwrap().as_bytes()).encode();
         next.auth_data[ML_DSA_65_PUBLIC_KEY_BYTES..].copy_from_slice(signature.as_slice());
         let next_id = next.txid().unwrap();
-        let paid = mine(fork, time + 2, vec![tx, next]);
+        let paid = mine(fork, time + 2, vec![tx.clone(), next.clone()]);
         assert!(proof::checked_path(&paid, id, 1).is_err());
         assert!(proof::checked_path(&paid, id, 2).is_err());
         let mut broken = paid.clone();
@@ -592,6 +592,45 @@ mod tests {
         assert!(miss.contains(&format!("\"txid\":\"{id}\"")));
         assert!(miss.contains(&format!("\"chain_tip\":\"{}\"", chain.tip_hash())));
         assert!(!miss.contains("\"blocks\""));
+
+        // Replay the original signed transfers in separate blocks on the winning branch.
+        // The second payment must stay absent until its own block is accepted.
+        let first = mine(chain.tip_hash(), time + 5, vec![tx]);
+        let fourth = first.header.hash().unwrap();
+        chain.submit(first).unwrap();
+        let pending = render_selection(&chain, PageSelection::Proof(next_id), 2).unwrap();
+        assert!(pending.contains("\"status\":\"not_found\""));
+        assert!(pending.contains(&format!("\"chain_tip\":\"{fourth}\"")));
+        assert!(pending.contains(&format!("\"txid\":\"{next_id}\"")));
+
+        let second = mine(fourth, time + 6, vec![next]);
+        let fifth = second.header.hash().unwrap();
+        chain.submit(second).unwrap();
+        assert_eq!(chain.tip_hash(), fifth);
+        assert!(chain.contains_block(old));
+        let current = render_selection(&chain, PageSelection::Proof(next_id), 2).unwrap();
+        assert!(current.contains(&format!("\"block_hash\":\"{fifth}\"")));
+        assert!(current.contains(&format!("\"txid\":\"{next_id}\"")));
+        assert!(current.contains("\"index\":0,\"leaf_count\":1,\"siblings\":[]"));
+        assert!(!current.contains(&old.to_string()));
+        let page = render_selection(&chain, PageSelection::Txid(next_id), 2).unwrap();
+        assert!(page.contains("\"start\":4,"));
+        assert!(page.contains(&format!(
+            "\"transaction\":{{\"txid\":\"{next_id}\",\"block_hash\":\"{fifth}\",\"index\":0}}"
+        )));
+
+        for account in [address.to_string(), recipient] {
+            let cursor = history::parse(&format!("{account}:{fifth}:5:0")).unwrap();
+            let entries = history::render(&chain, cursor, 10).unwrap();
+            assert!(!entries.contains(&old.to_string()));
+            assert_eq!(entries.matches("\"txid\":").count(), 2);
+            for (height, hash, payment) in [(4, fourth, id), (5, fifth, next_id)] {
+                assert!(entries.contains(&format!(
+                    "\"height\":{height},\"block_hash\":\"{hash}\",\"index\":0,\
+                     \"tx_count\":1,\"txid\":\"{payment}\""
+                )));
+            }
+        }
     }
 
     #[test]
