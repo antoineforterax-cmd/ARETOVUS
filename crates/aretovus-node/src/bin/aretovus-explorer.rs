@@ -14,6 +14,9 @@ use aretovus_core::{
 };
 use aretovus_storage::load_latest_snapshot;
 
+#[path = "explorer/history.rs"]
+mod history;
+
 const MAX_PAGE: usize = 20;
 
 #[derive(Debug)]
@@ -28,6 +31,7 @@ enum PageSelection {
     Start(u64),
     Hash(Hash256),
     Txid(Hash256),
+    History(history::Query),
 }
 
 fn parse_hash(value: &str) -> Result<Hash256, &'static str> {
@@ -77,6 +81,11 @@ fn parse_options<I: Iterator<Item = std::ffi::OsString>>(args: I) -> Result<Opti
                 selection = Some(PageSelection::Txid(
                     parse_hash(value).map_err(|_| "invalid_txid")?,
                 ));
+            }
+            Some("--history") if selection.is_none() => {
+                let raw = args.next().ok_or("invalid_arguments")?;
+                let value = raw.to_str().ok_or("invalid_history")?;
+                selection = Some(PageSelection::History(history::parse(value)?));
             }
             Some("--limit") if limit.is_none() => {
                 let raw = args.next().ok_or("invalid_arguments")?;
@@ -208,6 +217,7 @@ fn render_selection(
         return Err("invalid_limit");
     }
     let (start, transaction) = match selection {
+        PageSelection::History(query) => return history::render(chain, query, limit),
         PageSelection::Start(start) => (start, None),
         PageSelection::Hash(hash) => match chain.canonical_block_height(hash) {
             Some(height) => (height - height % limit as u64, None),
@@ -506,22 +516,92 @@ mod tests {
         let signature = key.sign(tx.signing_digest().unwrap().as_bytes()).encode();
         tx.auth_data[ML_DSA_65_PUBLIC_KEY_BYTES..].copy_from_slice(signature.as_slice());
         let id = tx.txid().unwrap();
-        chain.submit(mine(fork, time + 2, vec![tx])).unwrap();
+        let mut next = tx.clone();
+        next.nonce = 1;
+        let signature = key.sign(next.signing_digest().unwrap().as_bytes()).encode();
+        next.auth_data[ML_DSA_65_PUBLIC_KEY_BYTES..].copy_from_slice(signature.as_slice());
+        let next_id = next.txid().unwrap();
+        let paid = mine(fork, time + 2, vec![tx, next]);
+        chain.submit(paid).unwrap();
         let old = chain.tip_hash();
         let page = render_selection(&chain, PageSelection::Txid(id), 2).unwrap();
         assert!(page.contains("\"start\":2,"));
         assert!(page.contains(&format!(
             "\"transaction\":{{\"txid\":\"{id}\",\"block_hash\":\"{old}\",\"index\":0}}"
         )));
+        let address = Hash256::from_bytes(sender.0);
+        let first = history::parse(&format!("{address}:{old}:2:0")).unwrap();
+        let sent = history::render(&chain, first, 1).unwrap();
+        assert!(sent.contains(&id.to_string()));
+        assert!(!sent.contains(&next_id.to_string()));
+        assert!(sent.contains("\"next\":{\"height\":2,\"offset\":1}"));
+        let second = history::parse(&format!("{address}:{old}:2:1")).unwrap();
+        let rest = history::render(&chain, second, 1).unwrap();
+        assert!(!rest.contains(&id.to_string()));
+        assert!(rest.contains(&next_id.to_string()));
+        assert!(rest.contains("\"next\":{\"height\":1,\"offset\":0}"));
+        let recipient = "43".repeat(32);
+        let received = history::parse(&format!("{recipient}:{old}:2:0")).unwrap();
+        let payments = history::render(&chain, received, 10).unwrap();
+        assert!(payments.contains(&id.to_string()));
+        assert!(payments.contains(&next_id.to_string()));
+        assert!(payments.contains("\"amount_units\":\"10\",\"fee_units\":\"3\""));
+        assert!(payments.contains("\"next\":null"));
+        assert!(!payments.contains("auth_data"));
+
         let other = mine(fork, time + 3, vec![]);
         let parent = other.header.hash().unwrap();
         chain.submit(other).unwrap();
         chain.submit(mine(parent, time + 4, vec![])).unwrap();
         assert!(chain.contains_block(old));
+        assert!(history::render(&chain, second, 1).is_err());
+        let fresh = format!("{address}:{}:3:0", chain.tip_hash());
+        let fresh = history::parse(&fresh).unwrap();
+        let empty = history::render(&chain, fresh, 10).unwrap();
+        assert!(empty.contains("\"entries\":[],\"next\":null"));
         let miss = render_selection(&chain, PageSelection::Txid(id), 2).unwrap();
         assert!(miss.contains("\"status\":\"not_found\""));
         assert!(miss.contains(&format!("\"txid\":\"{id}\"")));
         assert!(miss.contains(&format!("\"chain_tip\":\"{}\"", chain.tip_hash())));
         assert!(!miss.contains("\"blocks\""));
+    }
+
+    #[test]
+    fn history_rejects_bad_cursors_and_advances_across_empty_ranges() {
+        use aretovus_consensus::difficulty::DifficultyParams;
+
+        let mut chain = AccountForkChain::new_with_protocol_params(
+            testnet_genesis_block(),
+            TESTNET_INITIAL_BITS,
+            DifficultyParams::fixed(TESTNET_INITIAL_BITS),
+            RewardParams::experimental_testnet(TESTNET_TREASURY),
+            AccountLedger::new(NetworkId::Testnet),
+        )
+        .unwrap();
+        let time = chain.tip_timestamp();
+        for n in 1..=128 {
+            let block = mined_child(chain.tip_hash(), time + n);
+            chain.submit(block).unwrap();
+        }
+        let tip = chain.tip_hash();
+        for raw in [
+            format!("{tip}:{tip}:1"),
+            format!("{tip}:{tip}:0:-1"),
+            format!("{tip}:{tip}:0:0:1"),
+            format!("{tip}:{tip}:00:0"),
+            format!("{tip}:{tip}:0:18446744073709551616"),
+            format!("é:{tip}:0:0"),
+        ] {
+            assert!(history::parse(&raw).is_err());
+        }
+        let input = format!("{tip}:{tip}:128:0");
+        let opts = parse(&["--data-dir", ".", "--history", &input]).unwrap();
+        let page = render_selection(&chain, opts.0, opts.1).unwrap();
+        assert!(page.contains("\"entries\":[],\"next\":{\"height\":0,\"offset\":0}"));
+        assert!(parse(&["--data-dir", ".", "--history", &input, "--start", "0"]).is_err());
+        for cursor in ["129:0", "128:1"] {
+            let request = history::parse(&format!("{tip}:{tip}:{cursor}")).unwrap();
+            assert!(history::render(&chain, request, 10).is_err());
+        }
     }
 }
