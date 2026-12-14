@@ -151,16 +151,15 @@ export function AddressHistory({ dataDir, tip, height, disabled, onInspect }: Pr
       </p>
       {page.entries.length > 0 && <div className="explorer-table-scroll">
         <table className="explorer-table">
-          <thead><tr><th>Bloc</th><th>Sens</th><th>Montant</th><th>Frais de l’envoi</th><th>TXID</th></tr></thead>
+          <thead><tr><th>Bloc</th><th>Sens</th><th>Montant</th><th>Frais de l’envoi</th><th>TXID</th>{onInspect && <th>Action</th>}</tr></thead>
           <tbody>{page.entries.map(tx => <tr key={tx.txid}>
             <td>{tx.height}</td>
             <td>{tx.sender === address ? "Envoyé" : "Reçu"}</td>
             <td>{coins(tx.amount_units)}</td>
             <td>{coins(tx.fee_units)}</td>
-            <td><code>{tx.txid}</code>
-              {onInspect && <button type="button" disabled={disabled || loading}
-                onClick={() => onInspect(tx)}>Vérifier le bloc</button>}
-            </td>
+            <td><code>{tx.txid}</code></td>
+            {onInspect && <td><button type="button" disabled={disabled || loading}
+              onClick={() => onInspect(tx)}>Vérifier le bloc</button></td>}
           </tr>)}</tbody>
         </table>
       </div>}

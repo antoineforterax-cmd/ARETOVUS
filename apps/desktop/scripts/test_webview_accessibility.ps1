@@ -647,9 +647,36 @@ while ([DateTime]::UtcNow -lt $deadline) {
                 }
                 Start-Sleep -Milliseconds 350
             }
-            if (-not $historyFound) { throw "Recipient history did not match signed TXID, amount and fee" }
+            if (-not $historyFound) {
+                throw "History mismatch: id=$($names -ccontains $TestTxid) amount=$($names -ccontains '1,00000000') fee=$($names -ccontains '0,00000003') direction=$($names -ccontains ('Re' + [char]0x00E7 + 'u'))"
+            }
             Write-Output "PASS: recipient history matched signed TXID, amount and fee"
             $label = "Identifiant de transaction (TXID)"
+            $inspect = Wait-EnabledButton $observed.Window 8 $account ("V" + [char]0x00E9 + "rifier le bloc") $accountLabel
+            if ($null -eq $inspect) { throw "History action unavailable" }
+            Activate-Button $inspect.Element
+            $detailDeadline = [DateTime]::UtcNow.AddSeconds(40)
+            $detail = "Transaction 1 sur 1 du bloc 2, 2 confirmations."
+            do {
+                $tree = Get-Elements $observed.Window
+                if ($tree | Where-Object { $_.Name -ceq $detail }) { break }
+                Start-Sleep -Milliseconds 350
+            } while ([DateTime]::UtcNow -lt $detailDeadline)
+            if (-not ($tree | Where-Object { $_.Name -ceq $detail })) { throw "History action did not resolve signed block" }
+            if ($null -eq (Wait-EnabledButton $observed.Window 8 $TestTxid "Chercher par TXID" $label)) {
+                throw "History action selected a different payment"
+            }
+            Write-Output "PASS: history action verified signed block and selected TXID"
+            # Clear the detail before repeating the independent keyboard lookup.
+            $txInput = Find-ByNameAndType $tree $label "ControlType.Edit"
+            Type-WithKeyboard $txInput.Element "{BACKSPACE}"
+            $clearDeadline = [DateTime]::UtcNow.AddSeconds(8)
+            do {
+                $tree = Get-Elements $observed.Window
+                if (-not (Match-Name $tree $detail)) { break }
+                Start-Sleep -Milliseconds 250
+            } while ([DateTime]::UtcNow -lt $clearDeadline)
+            if (Match-Name $tree $detail) { throw "History detail survived edit" }
             $txInput = Find-ByNameAndType $tree $label "ControlType.Edit"
             Type-WithKeyboard $txInput.Element $TestTxid
             $lookup = Wait-EnabledButton $observed.Window 8 $TestTxid "Chercher par TXID" $label
