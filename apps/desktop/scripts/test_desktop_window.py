@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Windows CI: prove the extracted, unsigned ARETOVUS desktop opens a window.
 
-This test does NOT validate React content, WebView2 accessibility, signing,
-screen rendering, P2P connectivity, or suitability for actual funds.
+With UI Automation and a disposable wallet, exercise payment lookup and a
+loopback reorganization. No assertion about pixels, physical LANs or funds.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import time
 import zipfile
 
 import package_windows_lab as lab
-from signed_payment_fixture import create_payment
+from signed_payment_fixture import create_payment, replace_payment_chain
 
 EXPECTED_TITLE = "ARETOVUS — Node Desktop"
 WINDOW_TIMEOUT_SECONDS = 45
@@ -237,6 +237,21 @@ def smoke_archive(archive: Path, uia_script: Path | None = None,
                             raise RuntimeError("Missing WebView2 transaction lookup proof")
                         print("WebView2 TXID matched signed payment in block 2 with 2 confirmations")
                         print("WebView2 verified the SPV block at height 2 with 1 transaction and 2 confirmations")
+                        replacement = replace_payment_chain(
+                            executables["aretovus-node.exe"], executables["aretovus-local-bridge.exe"],
+                            disposable_data, environment,
+                        )
+                        if replacement == tip or proc.poll() is not None:
+                            raise RuntimeError("Expected changed tip and original GUI process")
+                        recheck = subprocess.run(
+                            [*completed.args, "-ReplacementTip", replacement],
+                            capture_output=True, timeout=220, cwd=folder, env=environment,
+                        )
+                        marker = "PASS: same window withdrew confirmations and cleared recipient history after sync"
+                        if recheck.returncode or marker not in recheck.stdout.decode("utf-8", errors="replace").splitlines():
+                            details = recheck.stderr.decode("utf-8", errors="replace")[-1200:]
+                            raise RuntimeError("Missing Windows reorganization evidence " + details)
+                        print(marker)
                     if (
                         "PASS: WebView2 React displayed real Rust snapshot" not in output
                         or "PASS: WebView2 hash search located the real mined block" not in output

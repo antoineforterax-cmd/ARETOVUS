@@ -17,6 +17,8 @@ param(
     [string] $TestBlockHash,
     [ValidatePattern('^[a-f0-9]{64}$')]
     [string] $TestTxid,
+    [ValidatePattern('^[a-f0-9]{64}$')]
+    [string] $ReplacementTip,
     [switch] $SignedPayment
 )
 $ErrorActionPreference = "Stop"
@@ -339,7 +341,7 @@ function Wait-ReactTree {
                     (Match-Name $tree "Explorateur de blocs") -and
                     (Match-Name $tree "Hauteur valid") -and
                     (Match-Name $tree "TESTNET") -and
-                    (Match-Name $tree "Aucun n") -and
+                    ($ReplacementTip -or (Match-Name $tree "Aucun n")) -and
                     (Match-Name $tree "Connecter le")
                 ) {
                     return @{ Window = $root; Tree = $tree }
@@ -451,6 +453,53 @@ function Activate-Button($buttonElement) {
 
 $observed = Wait-ReactTree
 $tree = $observed.Tree
+if ($ReplacementTip) {
+    if (-not $SignedPayment -or -not $TestTxid) { throw "Missing payment reference" }
+    # Reuse the same window and the already entered TXID. A fresh lookup
+    # without a previous inclusion cannot produce the withdrawal message.
+    if (-not (Match-Name $tree $ReplacementTip)) {
+        $refresh = Find-ByNameAndType $tree "Actualiser maintenant" "ControlType.Button"
+        if ($refresh.Enabled) { Activate-Button $refresh.Element }
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(50)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $tree = Get-Elements $observed.Window
+        if ((Match-Name $tree $ReplacementTip) -and (Match-Name $tree "Sommet modifi")) { break }
+        Start-Sleep -Milliseconds 300
+    }
+    if (-not ((Match-Name $tree $ReplacementTip) -and (Match-Name $tree "Sommet modifi"))) {
+        throw "Replacement tip not bound to prior inclusion"
+    }
+    if ((Match-Name $tree "2 confirmations") -or (Match-Name $tree "Timestamp (s)") -or
+        (Match-Name $tree "1,00000000") -or (Match-Name $tree "0,00000003")) {
+        throw "Old block, confirmations or transfer survived the new tip"
+    }
+    $lookup = Wait-EnabledButton $observed.Window 8 $TestTxid "Chercher par TXID" "Identifiant de transaction (TXID)"
+    if ($null -eq $lookup) { throw "Previous TXID missing" }
+    Activate-Button $lookup.Element
+    $deadline = [DateTime]::UtcNow.AddSeconds(40)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $tree = Get-Elements $observed.Window
+        if (Match-Name $tree "confirmations retir") { break }
+        Start-Sleep -Milliseconds 300
+    }
+    if (-not (Match-Name $tree "confirmations retir")) { throw "Missing explicit withdrawal" }
+    $history = Wait-EnabledButton $observed.Window 8 ("43" * 32) "Voir les paiements" "Adresse du compte"
+    if ($null -eq $history) { throw "Previous address missing" }
+    Activate-Button $history.Element
+    $deadline = [DateTime]::UtcNow.AddSeconds(40)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $tree = Get-Elements $observed.Window
+        if ((Match-Name $tree "Aucun paiement dans cette tranche") -and
+            (Match-Name $tree "but de la cha") -and (Match-Name $tree $ReplacementTip) -and
+            (Match-Name $tree "confirmations retir") -and -not (Match-Name $tree "2 confirmations")) {
+            Write-Output "PASS: same window withdrew confirmations and cleared recipient history after sync"
+            exit 0
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    throw "Recipient history did not reach genesis on the replacement chain"
+}
 $input = $null
 foreach ($entry in $tree) {
     if ($entry.Type -eq "ControlType.Edit") { $input = $entry.Element; break }
