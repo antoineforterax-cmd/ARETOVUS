@@ -1,14 +1,22 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { parseCanonicalPage, parseCanonicalPageByHash, parseCanonicalPageByTxid, type CanonicalPage } from "./explorer";
-import { nativeErrorMessage } from "./nativeErrors";
+import { nativeErrorCode, nativeErrorMessage } from "./nativeErrors";
 import type { VerifiedNodeStatus } from "./status";
 
 type Props = {
   dataDir: string;
   snapshot: Pick<VerifiedNodeStatus, "tip" | "height"> | null;
 };
+type Inclusion = {
+  txid: string;
+  tip: string;
+  block: string;
+  height: number;
+  index: number;
+};
 const LIMIT = 10;
+const inconsistent = "Réponse incohérente pour ce paiement. Actualise le nœud, puis réessaie.";
 
 export function ExplorerPanel({ dataDir, snapshot }: Props) {
   const verifiedTip = snapshot?.tip;
@@ -17,7 +25,9 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
   const [heightQuery, setHeightQuery] = useState("");
   const [hashQuery, setHashQuery] = useState("");
   const [txQuery, setTxQuery] = useState("");
-  const [payment, setPayment] = useState<{ txid: string; index: number } | null>(null);
+  const [payment, setPayment] = useState<{ txid: string; index: number; moved: boolean } | null>(null);
+  // One comparison point in memory, never a source of current confirmations.
+  const [prior, setPrior] = useState<Inclusion | null>(null);
   const [foundHeight, setFoundHeight] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -37,6 +47,11 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
   const validHash = /^[0-9a-fA-F]{64}$/.test(hashQuery);
 
   useLayoutEffect(() => {
+    setPrior(null);
+    setTxQuery("");
+  }, [dataDir, hasSnapshot]);
+
+  useLayoutEffect(() => {
     // Clear the old snapshot before it can paint or anchor a new request.
     generation.current++;
     setPage(null);
@@ -48,6 +63,8 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
   const load = useCallback(async (query: number | string | { txid: string }, targetHeight: number | null = null) => {
     if (!verifiedTip || verifiedHeight === undefined || !dataDir || busy.current) return;
     const expectedGeneration = generation.current;
+    const previous = typeof query === "object" && query.txid === prior?.txid ? prior : null;
+    if (!previous) setPrior(null);
     busy.current = true;
     setLoading(true);
     setError("");
@@ -64,7 +81,7 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
         const result = parseCanonicalPageByTxid(raw, verifiedTip, query.txid, LIMIT);
         validated = result.page;
         matchedHeight = result.height;
-        matchedPayment = { txid: query.txid, index: result.index };
+        matchedPayment = { txid: query.txid, index: result.index, moved: false };
       } else if (typeof query === "string") {
         const raw = await invoke<unknown>("read_canonical_page_by_hash", {
           dataDir, blockHash: query, limit: LIMIT, expectedTip: verifiedTip,
@@ -88,6 +105,21 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
         )) {
           throw new Error("page_parent_mismatch");
         }
+        if (matchedPayment && matchedHeight !== null) {
+          const block = validated.blocks[matchedHeight - validated.start].hash;
+          const { txid, index } = matchedPayment;
+          if (previous) {
+            const moved = previous.block !== block;
+            if ((moved && previous.tip === verifiedTip)
+              || (!moved && (previous.height !== matchedHeight || previous.index !== index))) {
+              setPage(null);
+              setError(inconsistent);
+              return;
+            }
+            matchedPayment.moved = moved;
+          }
+          setPrior({ txid, tip: verifiedTip, block, height: matchedHeight, index });
+        }
         setPage(validated);
         setFoundHeight(matchedHeight);
         setPayment(matchedPayment);
@@ -95,6 +127,19 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
     } catch (error) {
       if (expectedGeneration === generation.current) {
         setPage(null);
+        if (nativeErrorCode(error) === "explorer_transaction_not_found") {
+          // A legacy string, a different command or an unchanged tip cannot
+          // establish the loss of a previously verified inclusion.
+          if (typeof error === "string" || typeof query !== "object" || previous?.tip === verifiedTip) {
+            setError(inconsistent);
+            return;
+          }
+          if (previous) {
+            setPrior(null);
+            setError("Transaction introuvable dans la nouvelle chaîne active, confirmations retirées. Le paiement peut encore être en attente.");
+            return;
+          }
+        }
         setError(nativeErrorMessage(error, "Lecture des blocs indisponible ou sommet modifié. Actualise le nœud, puis réessaie."));
       }
     } finally {
@@ -103,7 +148,7 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
       // stale, releasing that request must enable the new tip's load button.
       setLoading(false);
     }
-  }, [dataDir, page, verifiedTip, verifiedHeight]);
+  }, [dataDir, page, prior, verifiedTip, verifiedHeight]);
 
   const found = page?.blocks.find(block => block.height === foundHeight);
   const confirmations = page && found ? BigInt(page.chain_height) - BigInt(found.height) + 1n : 0n;
@@ -163,6 +208,7 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
           aria-describedby={txHintId} aria-invalid={txQuery !== "" && !validTxid}
           onChange={event => {
             setTxQuery(event.target.value);
+            setPrior(null);
             setError("");
             if (payment) {
               setFoundHeight(null);
@@ -173,12 +219,16 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
       </div>
       <small id={txHintId}>Saisis les 64 caractères hexadécimaux du paiement. Seule la chaîne active du snapshot est consultée.</small>
     </form>}
+    {prior && !page && !loading && !error && <p className="warning" aria-live="polite">
+      Sommet modifié. Relance la recherche par TXID pour vérifier le bloc et les confirmations de ce paiement.
+    </p>}
     {error && <p className="warning" role="alert">{error}</p>}
     {page && <>
       <div className="explorer-meta">
         <span>Snapshot vérifié localement</span>
         <span>Hauteur {page.chain_height.toLocaleString("fr-FR")}</span>
       </div>
+      {found && payment?.moved && <p className="warning" role="alert">Paiement retrouvé dans un autre bloc. Les confirmations ont été recalculées.</p>}
       {found && payment && <p>TXID recherché <code className="explorer-payment-id">{payment.txid}</code></p>}
       {found && <p role="status">{
         (payment
@@ -212,6 +262,6 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
       </div>
       <p className="explorer-note">Le sommet d'une chaîne peut changer après une réorganisation. Les pages doivent correspondre au sommet vérifié et deux pages voisines doivent se raccorder. Aucune transaction n'est envoyée.</p>
     </>}
-    {!page && !error && <p className="explorer-empty">Connecte ton nœud, puis lis une page de ses véritables blocs.</p>}
+    {!page && !error && !prior && <p className="explorer-empty">Connecte ton nœud, puis lis une page de ses véritables blocs.</p>}
   </section>;
 }
