@@ -635,3 +635,42 @@ it("rejects a miss if the new tip is the previously verified payment block", asy
   expect(host!.querySelector('[role="alert"]')?.textContent).toContain("incohérente");
   expect(host!.textContent).not.toContain("confirmations retirées");
 });
+
+async function inspectHistory(overrides = {}) {
+  const address = "c".repeat(64);
+  const row = {
+    sender: "d".repeat(64), recipient: address, txid: FOREIGN_HASH, amount_units: "42", fee_units: "3",
+    height: 23, index: 1, tx_count: 2, block_hash: paymentPage().transaction.block_hash, ...overrides,
+  };
+  vi.mocked(invoke).mockResolvedValueOnce({
+    schema_version: 1, source: "aretovus-native-explorer", read_only: true, network: "testnet",
+    status: "verified_local", chain_tip: FIRST_TIP, chain_height: CHAIN_HEIGHT, address,
+    height: CHAIN_HEIGHT, offset: 0, entries: [row], next: null,
+  }).mockResolvedValueOnce(paymentPage());
+  await renderExplorer();
+  const input = host!.querySelector<HTMLInputElement>('[aria-label="Historique des paiements"] input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, address);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await clickExplorerButton("Voir les paiements");
+  await clickExplorerButton("Vérifier le bloc");
+}
+
+it("rechecks the selected history entry against the same snapshot", async () => {
+  await inspectHistory();
+  expect(invoke).toHaveBeenLastCalledWith("read_canonical_page_by_txid", {
+    dataDir: "testnet-a", txid: FOREIGN_HASH, expectedTip: FIRST_TIP, expectedHeight: CHAIN_HEIGHT, limit: 10,
+  });
+  expect(host!.textContent).toContain("Transaction 2 sur 2 du bloc 23, 2 confirmations.");
+  await renderExplorer(NEXT_TIP);
+  expect(host!.textContent).not.toContain("2 confirmations.");
+  expect(host!.textContent).not.toContain("Vérifier le bloc");
+});
+
+it.each([{ height: 22 }, { index: 0 }, { tx_count: 3 }, { block_hash: NEXT_TIP }])
+  ("rejects conflicting history evidence %o", async change => {
+    await inspectHistory(change);
+    expect(host!.textContent).toContain("Réponse incohérente");
+    expect(host!.textContent).not.toContain("2 confirmations.");
+  });

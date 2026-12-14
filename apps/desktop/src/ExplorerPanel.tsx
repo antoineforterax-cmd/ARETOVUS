@@ -1,5 +1,5 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
-import { AddressHistory } from "./AddressHistory";
+import { AddressHistory, type Transfer } from "./AddressHistory";
 import { invoke } from "@tauri-apps/api/core";
 import { parseCanonicalPage, parseCanonicalPageByHash, parseCanonicalPageByTxid, type CanonicalBlock, type CanonicalPage } from "./explorer";
 import { nativeErrorCode, nativeErrorMessage } from "./nativeErrors";
@@ -77,7 +77,7 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
     setError("");
   }, [dataDir, verifiedTip, verifiedHeight]);
 
-  const load = useCallback(async (query: number | string | { txid: string }, targetHeight: number | null = null) => {
+  const load = useCallback(async (query: number | string | { txid: string; history?: Transfer }, targetHeight: number | null = null) => {
     if (!verifiedTip || verifiedHeight === undefined || !dataDir || busy.current) return;
     const expectedGeneration = generation.current;
     const previous = typeof query === "object" && query.txid === prior?.txid ? prior : null;
@@ -96,6 +96,16 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
           dataDir, txid: query.txid, limit: LIMIT, expectedTip: verifiedTip, expectedHeight: verifiedHeight,
         });
         const result = parseCanonicalPageByTxid(raw, verifiedTip, query.txid, LIMIT);
+        const row = query.history;
+        if (row) {
+          const block = result.page.blocks[result.height - result.page.start];
+          if (row.height !== result.height || row.block_hash !== block?.hash ||
+              row.index !== result.index || row.tx_count !== block.tx_count) {
+            setPage(null);
+            setError(inconsistent);
+            return;
+          }
+        }
         validated = result.page;
         matchedHeight = result.height;
         matchedPayment = { txid: query.txid, index: result.index, moved: false };
@@ -149,7 +159,7 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
           // A legacy string, a different command or an unchanged tip cannot
           // establish the loss of a previously verified inclusion.
           if (typeof error === "string" || typeof query !== "object"
-            || previous?.tip === verifiedTip || previous?.block.hash === verifiedTip) {
+            || query.history || previous?.tip === verifiedTip || previous?.block.hash === verifiedTip) {
             setError(inconsistent);
             return;
           }
@@ -282,7 +292,11 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
       <p className="explorer-note">Le sommet d'une chaîne peut changer après une réorganisation. Les pages doivent correspondre au sommet vérifié et deux pages voisines doivent se raccorder. Aucune transaction n'est envoyée.</p>
     </>}
     {hasSnapshot && <AddressHistory key={dataDir} dataDir={dataDir}
-      tip={verifiedTip} height={verifiedHeight} disabled={loading} />}
+      tip={verifiedTip} height={verifiedHeight} disabled={loading}
+      onInspect={history => {
+        setTxQuery(history.txid);
+        void load({ txid: history.txid, history });
+      }} />}
     {!hasSnapshot && <p className="explorer-empty">Connecte ton nœud pour lire les blocs et les paiements.</p>}
   </section>;
 }

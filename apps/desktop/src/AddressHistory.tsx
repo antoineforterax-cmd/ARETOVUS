@@ -3,12 +3,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { nativeErrorMessage } from "./nativeErrors";
 
 type Cursor = { height: number; offset: number };
-type Transfer = {
+export type Transfer = {
   height: number; block_hash: string; index: number; tx_count: number;
   sender: string; recipient: string; txid: string; amount_units: string; fee_units: string;
 };
 type HistoryPage = { entries: Transfer[]; next: Cursor | null };
-type Props = { dataDir: string; tip: string; height: number; disabled: boolean };
+type Props = { dataDir: string; tip: string; height: number; disabled: boolean; onInspect?: (tx: Transfer) => void };
 const hash = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
 const units = (v: unknown): v is string => typeof v === "string" && /^(0|[1-9][0-9]{0,16})$/.test(v);
 const safe = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
@@ -88,7 +88,7 @@ function coins(raw: string) {
   return digits.slice(0, -8) + "," + digits.slice(-8);
 }
 
-export function AddressHistory({ dataDir, tip, height, disabled }: Props) {
+export function AddressHistory({ dataDir, tip, height, disabled, onInspect }: Props) {
   const input = useId();
   const hint = useId();
   const [query, setQuery] = useState("");
@@ -157,7 +157,10 @@ export function AddressHistory({ dataDir, tip, height, disabled }: Props) {
             <td>{tx.sender === address ? "Envoyé" : "Reçu"}</td>
             <td>{coins(tx.amount_units)}</td>
             <td>{coins(tx.fee_units)}</td>
-            <td><code>{tx.txid}</code></td>
+            <td><code>{tx.txid}</code>
+              {onInspect && <button type="button" disabled={disabled || loading}
+                onClick={() => onInspect(tx)}>Vérifier le bloc</button>}
+            </td>
           </tr>)}</tbody>
         </table>
       </div>}
