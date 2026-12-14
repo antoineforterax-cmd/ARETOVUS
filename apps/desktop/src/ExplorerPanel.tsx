@@ -1,6 +1,6 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { parseCanonicalPage, parseCanonicalPageByHash, parseCanonicalPageByTxid, type CanonicalPage } from "./explorer";
+import { parseCanonicalPage, parseCanonicalPageByHash, parseCanonicalPageByTxid, type CanonicalBlock, type CanonicalPage } from "./explorer";
 import { nativeErrorCode, nativeErrorMessage } from "./nativeErrors";
 import type { VerifiedNodeStatus } from "./status";
 
@@ -11,12 +11,28 @@ type Props = {
 type Inclusion = {
   txid: string;
   tip: string;
-  block: string;
-  height: number;
+  block: CanonicalBlock;
+  chainHeight: number;
+  pageHashes: string[];
   index: number;
 };
 const LIMIT = 10;
 const inconsistent = "Réponse incohérente pour ce paiement. Actualise le nœud, puis réessaie.";
+
+function coherentInclusion(previous: Inclusion, block: CanonicalBlock, index: number, page: CanonicalPage) {
+  if (previous.tip === page.chain_tip && previous.chainHeight !== page.chain_height) return false;
+  const old = previous.block;
+  if (old.hash === block.hash) {
+    return previous.index === index && old.height === block.height && old.tx_count === block.tx_count
+      && old.merkle_root === block.merkle_root && old.parent === block.parent
+      && old.timestamp_decimal === block.timestamp_decimal && old.nonce_decimal === block.nonce_decimal;
+  }
+  // Both inclusions cannot belong to one canonical chain. Compare only
+  // the available page links and tips, without claiming a full fork proof.
+  return previous.tip !== page.chain_tip && old.hash !== page.chain_tip
+    && previous.tip !== block.hash && !previous.pageHashes.includes(block.hash)
+    && !page.blocks.some(entry => entry.hash === old.hash || entry.parent === old.hash);
+}
 
 export function ExplorerPanel({ dataDir, snapshot }: Props) {
   const verifiedTip = snapshot?.tip;
@@ -106,19 +122,20 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
           throw new Error("page_parent_mismatch");
         }
         if (matchedPayment && matchedHeight !== null) {
-          const block = validated.blocks[matchedHeight - validated.start].hash;
+          const block = validated.blocks[matchedHeight - validated.start];
           const { txid, index } = matchedPayment;
           if (previous) {
-            const moved = previous.block !== block;
-            if ((moved && previous.tip === verifiedTip)
-              || (!moved && (previous.height !== matchedHeight || previous.index !== index))) {
+            if (!coherentInclusion(previous, block, index, validated)) {
               setPage(null);
               setError(inconsistent);
               return;
             }
-            matchedPayment.moved = moved;
+            matchedPayment.moved = previous.block.hash !== block.hash;
           }
-          setPrior({ txid, tip: verifiedTip, block, height: matchedHeight, index });
+          setPrior({
+            txid, tip: verifiedTip, chainHeight: verifiedHeight, block, index,
+            pageHashes: validated.blocks.flatMap(entry => [entry.hash, entry.parent]),
+          });
         }
         setPage(validated);
         setFoundHeight(matchedHeight);
@@ -130,7 +147,8 @@ export function ExplorerPanel({ dataDir, snapshot }: Props) {
         if (nativeErrorCode(error) === "explorer_transaction_not_found") {
           // A legacy string, a different command or an unchanged tip cannot
           // establish the loss of a previously verified inclusion.
-          if (typeof error === "string" || typeof query !== "object" || previous?.tip === verifiedTip) {
+          if (typeof error === "string" || typeof query !== "object"
+            || previous?.tip === verifiedTip || previous?.block.hash === verifiedTip) {
             setError(inconsistent);
             return;
           }

@@ -587,6 +587,7 @@ it("recomputes depth from the verified page after re-inclusion at the new tip", 
   await findFirstPayment();
   await renderExplorer(NEXT_TIP);
   const next = linkedPage(20, NEXT_TIP);
+  next.blocks[3].hash = next.blocks[4].parent = "c".repeat(64);
   next.blocks[4].tx_count = 1;
   vi.mocked(invoke).mockResolvedValueOnce({
     ...next, transaction: { txid: FOREIGN_HASH, block_hash: NEXT_TIP, index: 0 },
@@ -595,4 +596,42 @@ it("recomputes depth from the verified page after re-inclusion at the new tip", 
   expect(host!.textContent).toContain("Paiement retrouvé dans un autre bloc");
   expect(host!.querySelector('[role="status"]')?.textContent).toBe("Transaction 1 sur 1 du bloc 24, 1 confirmation.");
   expect(host!.textContent).not.toContain("2 confirmations");
+});
+
+it("rejects a moved transaction when its old block is still on the returned chain", async () => {
+  await findFirstPayment();
+  await renderExplorer(NEXT_TIP);
+  const next = linkedPage(20, NEXT_TIP);
+  next.blocks[4].tx_count = 1;
+  vi.mocked(invoke).mockResolvedValueOnce({
+    ...next, transaction: { txid: FOREIGN_HASH, block_hash: NEXT_TIP, index: 0 },
+  });
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.querySelector('[role="alert"]')?.textContent).toContain("incohérente");
+  expect(host!.querySelector('[role="status"]')).toBeNull();
+  expect(host!.querySelector("table")).toBeNull();
+});
+
+it("rejects changed transaction counts for an unchanged block on a new tip", async () => {
+  await findFirstPayment();
+  await renderExplorer(NEXT_TIP);
+  const response = paymentPage();
+  response.chain_tip = response.blocks[4].hash = NEXT_TIP;
+  response.blocks[3].tx_count++;
+  vi.mocked(invoke).mockResolvedValueOnce(response);
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.querySelector('[role="alert"]')?.textContent).toContain("incohérente");
+  expect(host!.querySelector('[role="status"]')).toBeNull();
+});
+
+it("rejects a miss if the new tip is the previously verified payment block", async () => {
+  await findFirstPayment();
+  const old = paymentPage().blocks[3];
+  await act(async () => root!.render(
+    <ExplorerPanel dataDir="testnet-a" snapshot={{ tip: old.hash, height: old.height }} />,
+  ));
+  vi.mocked(invoke).mockRejectedValueOnce({ schema_version: 1, code: "explorer_transaction_not_found" });
+  await clickExplorerButton("Chercher par TXID");
+  expect(host!.querySelector('[role="alert"]')?.textContent).toContain("incohérente");
+  expect(host!.textContent).not.toContain("confirmations retirées");
 });
