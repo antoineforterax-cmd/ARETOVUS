@@ -27,6 +27,21 @@ def unique(pairs):
     return result
 
 
+def check_withdrawal(raw: bytes, tip: str, txid: str) -> None:
+    decode(tip)
+    decode(txid)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("Oversized response")
+    p = json.loads(raw.decode("ascii"), object_pairs_hook=unique)
+    expected = {
+        "schema_version": 1, "network": "testnet", "read_only": True,
+        "source": "aretovus-native-explorer", "status": "not_found",
+        "chain_tip": tip, "chain_height": 4, "txid": txid,
+    }
+    if p != expected or any(type(p[k]) is not type(v) for k, v in expected.items()):
+        raise ValueError("Unexpected result after four-block replacement")
+
+
 def verify(raw: bytes, txid: str, block: str, index: int, count: int) -> None:
     if len(raw) > MAX_BYTES or type(index) is not int or type(count) is not int:
         raise ValueError("Invalid bounds")

@@ -63,3 +63,18 @@ pub(super) fn export(
     out.push_str("]}");
     Ok(out)
 }
+
+#[test]
+fn three_leaf_vector_matches_offline_reader() {
+    let ids = [0u8, 1, 2].map(|n| {
+        let mut bytes = [0; 32];
+        bytes[31] = n;
+        Hash256::from_bytes(bytes)
+    });
+    let hex = "8f00e74238c07c0b7697b9e2ec0725e76f712133c93e58e967393125c0f651d0";
+    let root = super::parse_hash(hex).unwrap();
+    let mut path = merkle_proof(&ids, 2).unwrap();
+    assert!(verify_merkle_proof(ids[2], &path, root));
+    path.siblings[0] = Hash256::ZERO;
+    assert!(!verify_merkle_proof(ids[2], &path, root));
+}

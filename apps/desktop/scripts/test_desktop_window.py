@@ -21,7 +21,7 @@ import time
 import zipfile
 
 import package_windows_lab as lab
-from verify_inclusion import verify as verify_inclusion
+from verify_inclusion import check_withdrawal, verify as verify_inclusion
 from signed_payment_fixture import create_payment, replace_payment_chain
 
 EXPECTED_TITLE = "ARETOVUS — Node Desktop"
@@ -161,6 +161,10 @@ def smoke_archive(archive: Path, uia_script: Path | None = None,
                     executables["aretovus-node.exe"], wallet.resolve(strict=True),
                     disposable_data, environment,
                 )
+                subprocess.run(
+                    [sys.executable, str(Path(__file__).with_name("test_verify_inclusion.py"))],
+                    timeout=45, check=True, env=environment,
+                )
                 proof_args = [
                     str(executables["aretovus-explorer.exe"]), "--data-dir", str(disposable_data),
                     "--proof", txid,
@@ -256,12 +260,7 @@ def smoke_archive(archive: Path, uia_script: Path | None = None,
                         revoked = subprocess.run(
                             proof_args, capture_output=True, check=True, timeout=60, env=environment,
                         ).stdout
-                        if json.loads(revoked) != {
-                            "schema_version": 1, "network": "testnet", "read_only": True,
-                            "source": "aretovus-native-explorer", "status": "not_found",
-                            "chain_tip": replacement, "chain_height": 4, "txid": txid,
-                        }:
-                            raise RuntimeError("Proof still available after branch replacement")
+                        check_withdrawal(revoked, replacement, txid)
                         print("Active-chain proof withdrawn after replacement")
                         recheck = subprocess.run(
                             [*completed.args, "-ReplacementTip", replacement],
