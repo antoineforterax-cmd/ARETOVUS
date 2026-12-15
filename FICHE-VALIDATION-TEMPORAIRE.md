@@ -1,6 +1,6 @@
 # ARETOVUS • Fiche de validation temporaire
 
-**14 décembre 2026** · [Feuille de route permanente #178](https://github.com/antoineforterax-cmd/ARETOVUS/issues/178) · [Version de référence](https://github.com/antoineforterax-cmd/ARETOVUS/commit/87c1724c3b650381ee6df2c4a0b271a5e4ed8f84)
+**15 décembre 2026** · [Feuille de route permanente #178](https://github.com/antoineforterax-cmd/ARETOVUS/issues/178) · [Version de référence](https://github.com/antoineforterax-cmd/ARETOVUS/commit/87c1724c3b650381ee6df2c4a0b271a5e4ed8f84)
 
 **Décision actuelle — NON pour les fonds réels et le mainnet.** Cette fiche de travail reste sur une branche dédiée. Les résultats des branches ne sont pas cumulables comme si tout était déjà dans main.
 
@@ -8,7 +8,7 @@
 
 1. Relire #178, les incidents ouverts et le dernier SHA de main. Comparer les têtes et bases des PR au tableau ci-dessous. Si elles ont changé, renouveler les preuves concernées.
 2. **Priorité avant intégration** — [#228](https://github.com/antoineforterax-cmd/ARETOVUS/pull/228) lance bien [les deux tests de réorganisation](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/48959980860/job/150586690690). C2 les filtre encore dans [#236](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49161476666/job/151231158192). Ils réussissent dans [la suite générale](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49161471855/job/151231142047). Aucun accord de fusion.
-3. **Prochain développement** — compléter la preuve d’inclusion (048). Refaire les essais 048, 049 et 051 sur le matériel prévu.
+3. **Prochain développement** — relier la preuve d’inclusion à l’interface et tester le retour des paiements après redémarrage (048, 051). Refaire les essais 048, 049 et 051 sur le matériel prévu.
 4. Continuer les lots logiciels V0 à V20 sans attendre de matériel. Garder les essais physiques pour V21, puis l’audit externe pour V22. Aucune fusion ou évolution de protocole sans accord spécifique.
 
 ## Où tester ?
@@ -59,6 +59,8 @@ Les résultats ci-dessous portent sur chaque tête de PR, sans approbation de fu
 | [#238](https://github.com/antoineforterax-cmd/ARETOVUS/pull/238) | Historique paginé par adresse | #237 | e2af9c95 | [Historique](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49248196216/job/151511348626) · 15 contrôles de PR réussis |
 | [#240](https://github.com/antoineforterax-cmd/ARETOVUS/pull/240) | Retrait des confirmations dans la même fenêtre | #238 | 0a9cad59 | [WebView2](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49345400381/job/151851703911) · 5 contrôles de PR réussis |
 | [#241](https://github.com/antoineforterax-cmd/ARETOVUS/pull/241) | Vérification du bloc depuis un paiement | #240 | [79573181](https://github.com/antoineforterax-cmd/ARETOVUS/commit/79573181e9db7ed517b5e7ab95786d41530c8e45) | 64 tests par système · [Windows](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49406521328/job/152070043286) et [Linux](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49406521328/job/152070043964) · [WebView2](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49406521208/job/152070042762) |
+| [#244](https://github.com/antoineforterax-cmd/ARETOVUS/pull/244) | Preuve Merkle hors ligne | #241 | [d094960e](https://github.com/antoineforterax-cmd/ARETOVUS/commit/d094960e4e81653d98535c0103249fe51146fe24) | 15 workflows verts · [Explorateur](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49409275033) · Ne garantit pas la finalité |
+| [#245](https://github.com/antoineforterax-cmd/ARETOVUS/pull/245) | Retour des paiements sans doublon | #244 | [e1e03358](https://github.com/antoineforterax-cmd/ARETOVUS/commit/e1e033587869b58cf7d2b9dcf3c454b01bd89127) | [9 tests par OS](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49410261110) · [C2 filtre encore deux tests](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49410261355/job/152083273709), [réussis dans la suite générale](https://github.com/antoineforterax-cmd/ARETOVUS/actions/runs/49410261570/job/152083274421) |
 | [#218](https://github.com/antoineforterax-cmd/ARETOVUS/pull/218) | ci(desktop): verify the Linux Tauri host and window | main | [b62a28b585](https://github.com/antoineforterax-cmd/ARETOVUS/commit/b62a28b585bedd02f9b31e7bec3b5f0e484f5c4b) | 7/7 |
 | [#219](https://github.com/antoineforterax-cmd/ARETOVUS/pull/219) | ci(desktop): build and exercise the Linux portable testnet lab | #218 | [9baa8c1b06](https://github.com/antoineforterax-cmd/ARETOVUS/commit/9baa8c1b06014f83cf0f7023d0138bb27582ec4d) | 7/7 |
 | [#220](https://github.com/antoineforterax-cmd/ARETOVUS/pull/220) | docs: reorganize ARETOVUS guides, archives, packaging and newcomer navigation | main | [b11b7d46c5](https://github.com/antoineforterax-cmd/ARETOVUS/commit/b11b7d46c5cfe371540f8f878d0e5954bedd1335) | 13/13 |
