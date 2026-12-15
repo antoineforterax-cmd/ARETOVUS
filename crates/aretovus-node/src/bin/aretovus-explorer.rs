@@ -485,6 +485,44 @@ mod tests {
 
     #[test]
     fn signed_txid_disappears_when_its_block_leaves_the_active_chain() {
+        payment_lifecycle(|chain| chain);
+    }
+
+    #[test]
+    fn signed_payment_lifecycle_survives_four_snapshot_reloads() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let pid = process::id();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = env::temp_dir().join(format!("aretovus-payment-{pid}-{stamp}"));
+        std::fs::create_dir(&path).unwrap();
+        let dir = Scratch(path);
+        let mut reloads = 0;
+        payment_lifecycle(|chain| {
+            let tip = chain.tip_hash();
+            let known = chain.known_block_count();
+            aretovus_storage::save_snapshot(&dir.0, &chain).unwrap();
+            drop(chain);
+            let ledger = AccountLedger::new(NetworkId::Testnet);
+            let restored = load_latest_snapshot(&dir.0, ledger).unwrap();
+            require_native_identity(&restored).unwrap();
+            assert_eq!(restored.tip_hash(), tip);
+            assert_eq!(restored.known_block_count(), known);
+            reloads += 1;
+            restored
+        });
+        assert_eq!(reloads, 4);
+    }
+
+    fn payment_lifecycle(mut checkpoint: impl FnMut(AccountForkChain) -> AccountForkChain) {
         use aretovus_core::{
             accounts::{
                 AccountTransaction, ML_DSA_65_PUBLIC_KEY_BYTES, POST_QUANTUM_ACCOUNT_TX_VERSION,
@@ -544,6 +582,7 @@ mod tests {
         broken.header.tx_merkle_root = Hash256::ZERO;
         assert!(proof::checked_path(&broken, id, 0).is_err());
         chain.submit(paid).unwrap();
+        chain = checkpoint(chain);
         let old = chain.tip_hash();
         let proof = render_selection(&chain, PageSelection::Proof(next_id), 2).unwrap();
         assert!(proof.contains(&format!("\"block_hash\":\"{old}\"")));
@@ -579,6 +618,7 @@ mod tests {
         let parent = other.header.hash().unwrap();
         chain.submit(other).unwrap();
         chain.submit(mine(parent, time + 4, vec![])).unwrap();
+        chain = checkpoint(chain);
         assert!(chain.contains_block(old));
         assert!(history::render(&chain, second, 1).is_err());
         let fresh = format!("{address}:{}:3:0", chain.tip_hash());
@@ -598,6 +638,7 @@ mod tests {
         let first = mine(chain.tip_hash(), time + 5, vec![tx]);
         let fourth = first.header.hash().unwrap();
         chain.submit(first).unwrap();
+        chain = checkpoint(chain);
         let pending = render_selection(&chain, PageSelection::Proof(next_id), 2).unwrap();
         assert!(pending.contains("\"status\":\"not_found\""));
         assert!(pending.contains(&format!("\"chain_tip\":\"{fourth}\"")));
@@ -606,6 +647,7 @@ mod tests {
         let second = mine(fourth, time + 6, vec![next]);
         let fifth = second.header.hash().unwrap();
         chain.submit(second).unwrap();
+        chain = checkpoint(chain);
         assert_eq!(chain.tip_hash(), fifth);
         assert!(chain.contains_block(old));
         let current = render_selection(&chain, PageSelection::Proof(next_id), 2).unwrap();
