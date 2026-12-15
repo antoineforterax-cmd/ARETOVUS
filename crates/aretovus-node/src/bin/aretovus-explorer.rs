@@ -34,6 +34,7 @@ enum PageSelection {
     Hash(Hash256),
     Txid(Hash256),
     Proof(Hash256),
+    Payment(Hash256),
     History(history::Query),
 }
 
@@ -84,6 +85,12 @@ fn parse_options<I: Iterator<Item = std::ffi::OsString>>(args: I) -> Result<Opti
                 selection = Some(PageSelection::Txid(
                     parse_hash(value).map_err(|_| "invalid_txid")?,
                 ));
+            }
+            Some("--payment") if selection.is_none() => {
+                let raw = args.next().ok_or("invalid_arguments")?;
+                let value = raw.to_str().ok_or("invalid_txid")?;
+                let id = parse_hash(value).map_err(|_| "invalid_txid")?;
+                selection = Some(PageSelection::Payment(id));
             }
             Some("--proof") if selection.is_none() => {
                 let raw = args.next().ok_or("invalid_arguments")?;
@@ -233,12 +240,40 @@ fn render_selection(
             Some(height) => (height - height % limit as u64, None),
             None => return Ok(not_found(chain, None)),
         },
-        PageSelection::Txid(txid) | PageSelection::Proof(txid) => {
+        PageSelection::Txid(txid) | PageSelection::Proof(txid) | PageSelection::Payment(txid) => {
             let Some((height, index, block)) = chain.canonical_transaction(txid) else {
                 return Ok(not_found(chain, Some(txid)));
             };
             let path = proof::checked_path(block, txid, index)?;
             let block_hash = block.header.hash().map_err(|_| "verification_failed")?;
+            if matches!(selection, PageSelection::Payment(_)) {
+                let tx = block.transactions.get(index).ok_or("verification_failed")?;
+                if tx.version != aretovus_core::accounts::POST_QUANTUM_ACCOUNT_TX_VERSION {
+                    return Err("unsupported_payment_version");
+                }
+                let confirmations = chain
+                    .height()
+                    .checked_sub(height)
+                    .and_then(|depth| depth.checked_add(1))
+                    .ok_or("verification_failed")?;
+                let tip = chain.tip_hash();
+                let top = chain.height();
+                let sender = Hash256::from_bytes(tx.sender.0);
+                let recipient = Hash256::from_bytes(tx.recipient.0);
+                let nonce = tx.nonce;
+                let amount = tx.amount.to_units();
+                let fee = tx.fee.to_units();
+                return Ok(format!(
+                    "{{\"schema_version\":1,\"network\":\"testnet\",\"read_only\":true,\
+                     \"source\":\"aretovus-native-explorer\",\"status\":\"verified_local\",\
+                     \"chain_tip\":\"{tip}\",\"chain_height\":{top},\"txid\":\"{txid}\",\
+                     \"block_hash\":\"{block_hash}\",\"height\":{height},\"index\":{index},\
+                     \"confirmations\":{confirmations},\"sender\":\"{sender}\",\
+                     \"recipient\":\"{recipient}\",\"nonce\":\"{nonce}\",\
+                     \"signature_type\":\"ML-DSA-65\",\"amount_units\":\"{amount}\",\
+                     \"fee_units\":\"{fee}\"}}"
+                ));
+            }
             if matches!(selection, PageSelection::Proof(_)) {
                 return proof::export(block, txid, block_hash, &path);
             }
@@ -465,8 +500,17 @@ mod tests {
             parse(&["--data-dir", ".", "--proof", &id]),
             Ok((PageSelection::Proof(parse_hash(&id).unwrap()), 10))
         );
+        assert_eq!(
+            parse(&["--data-dir", ".", "--payment", &id]),
+            Ok((PageSelection::Payment(parse_hash(&id).unwrap()), 10))
+        );
         let upper = id.to_uppercase();
         for args in [
+            vec!["--payment", &upper],
+            vec!["--payment", &id, "--proof", &id],
+            vec!["--txid", &id, "--payment", &id],
+            vec!["--payment", &id, "--payment", &id],
+            vec!["--payment"],
             vec!["--proof", &id, "--txid", &id],
             vec!["--proof", &upper],
             vec!["--proof", &id, "--proof", &id],
@@ -584,6 +628,14 @@ mod tests {
         chain.submit(paid).unwrap();
         chain = checkpoint(chain);
         let old = chain.tip_hash();
+        let detail = render_selection(&chain, PageSelection::Payment(next_id), 2).unwrap();
+        assert!(detail.contains("\"height\":2,\"index\":1,\"confirmations\":1"));
+        assert!(detail.contains("\"nonce\":\"1\",\"signature_type\":\"ML-DSA-65\""));
+        assert!(detail.contains("\"amount_units\":\"10\",\"fee_units\":\"3\""));
+        assert!(detail.contains(&format!("\"sender\":\"{}\"", Hash256::from_bytes(sender.0))));
+        assert!(detail.contains(&format!("\"recipient\":\"{}\"", "43".repeat(32))));
+        assert!(!detail.contains("auth_data"));
+        assert!(detail.len() < 1024);
         let proof = render_selection(&chain, PageSelection::Proof(next_id), 2).unwrap();
         assert!(proof.contains(&format!("\"block_hash\":\"{old}\"")));
         assert!(proof.contains("\"index\":1,\"leaf_count\":2"));
@@ -627,6 +679,8 @@ mod tests {
         assert!(empty.contains("\"entries\":[],\"next\":null"));
         let miss = render_selection(&chain, PageSelection::Txid(id), 2).unwrap();
         let revoked = render_selection(&chain, PageSelection::Proof(id), 2).unwrap();
+        let absent = render_selection(&chain, PageSelection::Payment(id), 2).unwrap();
+        assert_eq!(absent, miss);
         assert_eq!(revoked, miss);
         assert!(miss.contains("\"status\":\"not_found\""));
         assert!(miss.contains(&format!("\"txid\":\"{id}\"")));
@@ -650,6 +704,13 @@ mod tests {
         chain = checkpoint(chain);
         assert_eq!(chain.tip_hash(), fifth);
         assert!(chain.contains_block(old));
+        let first = render_selection(&chain, PageSelection::Payment(id), 2).unwrap();
+        assert!(first.contains("\"height\":4,\"index\":0,\"confirmations\":2"));
+        assert!(first.contains(&format!("\"block_hash\":\"{fourth}\"")));
+        let returned = render_selection(&chain, PageSelection::Payment(next_id), 2).unwrap();
+        assert!(returned.contains("\"height\":5,\"index\":0,\"confirmations\":1"));
+        assert!(returned.contains(&format!("\"block_hash\":\"{fifth}\"")));
+        assert!(!returned.contains(&old.to_string()));
         let current = render_selection(&chain, PageSelection::Proof(next_id), 2).unwrap();
         assert!(current.contains(&format!("\"block_hash\":\"{fifth}\"")));
         assert!(current.contains(&format!("\"txid\":\"{next_id}\"")));
